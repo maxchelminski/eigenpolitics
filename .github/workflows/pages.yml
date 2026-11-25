@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     if: ${{ vars.ENABLE_PAGES == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -24,11 +24,10 @@ jobs:
       # Scheduled refreshes preserve successful snapshots in Git, so Congress
       # rollovers do not depend on an evictable Actions cache.
       contents: write
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      artifact_name: ${{ steps.snapshot.outputs.artifact_name }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
+      source_sha: ${{ steps.snapshot.outputs.source_sha }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -71,12 +70,64 @@ jobs:
           # A normal push fails safely if main changed; never force-push.
           # GITHUB_TOKEN pushes do not trigger a recursive workflow run.
           git push origin HEAD:main
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
+      - name: Identify the site snapshot
+        id: snapshot
+        env:
+          ARTIFACT_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Upload the static site
+        id: upload
         uses: actions/upload-pages-artifact@v4
         with:
           path: site
+          name: ${{ steps.snapshot.outputs.artifact_name }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out the deployment helper
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.source_sha }}
+      - name: Set up Node for artifact readiness
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: .github/actions/wait-for-pages-artifact/package-lock.json
+      - name: Install the artifact client
+        run: npm ci --ignore-scripts --prefix .github/actions/wait-for-pages-artifact
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Wait for the uploaded site to become visible
+        # Pages uses the internal artifact service, whose listing can lag behind
+        # a successful upload even when the public REST API already sees it.
+        uses: ./.github/actions/wait-for-pages-artifact
+        timeout-minutes: 3
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
+          artifact_id: ${{ needs.build.outputs.artifact_id }}
+      - name: Reject a superseded snapshot
+        # A deployment-only rerun must not roll back a newer commit on main.
+        run: |
+          git fetch origin main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::main changed after this snapshot was built. Start a new workflow run from main; this older snapshot was not deployed."
+            exit 1
+          fi
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}

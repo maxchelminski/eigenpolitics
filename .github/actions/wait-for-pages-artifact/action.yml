@@ -1,0 +1,18 @@
+name: Wait for Pages artifact
+description: Check the exact uploaded artifact through the same internal API used by deploy-pages.
+inputs:
+  artifact_name:
+    description: Exact uploaded artifact name
+    required: true
+  artifact_id:
+    description: Exact artifact_id output from upload-pages-artifact
+    required: true
+  timeout:
+    description: Maximum total wait in seconds
+    default: "120"
+  interval:
+    description: Seconds between empty artifact-list responses
+    default: "5"
+runs:
+  using: node24
+  main: index.cjs

@@ -33,6 +33,8 @@ jobs:
           node-version: "22"
       - name: Check browser JavaScript syntax
         run: node --check site/app.js
+      - name: Test Pages artifact readiness
+        run: node --test .github/actions/wait-for-pages-artifact/index.test.cjs
       - name: Install browser verification dependencies
         run: npm ci
       - name: Install Chromium

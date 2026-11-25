@@ -1,0 +1,10 @@
+{
+  "name": "eigenpolitics-wait-for-pages-artifact",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Wait for the uploaded Pages artifact through GitHub's internal artifact client",
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test index.test.cjs" },
+  "dependencies": { "@actions/artifact": "6.3.1" }
+}

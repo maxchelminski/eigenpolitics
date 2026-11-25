@@ -109,6 +109,7 @@ After a methodology/schema change, rebuild all published Congresses with `python
 | `tests/` | Data and mathematical regression tests |
 | `docs/images/` | Real screenshots and generated figures |
 | `.github/workflows/` | Validation and opt-in six-hour Pages refresh/deployment |
+| `.github/actions/wait-for-pages-artifact/` | Bounded artifact readiness check and its isolated Node dependency lockfile |
 
 The four original files remain at the repository root so their original names and contents are preserved.
 
@@ -119,9 +120,12 @@ python -m unittest discover -s tests -v
 python -m compileall -q scripts eigenpolitics
 python scripts/refresh_pages.py --check
 node --check site/app.js
+node --test .github/actions/wait-for-pages-artifact/index.test.cjs
 ```
 
 Tests should run without downloading live data. Network retrieval is a separate operation so upstream downtime does not turn mathematical regression checks into flaky tests.
+
+The artifact readiness tests use a simulated clock and artifact client, so they need no GitHub credentials or dependency installation. The actual action runs on Node 24 in the deployment job and installs its separately locked official `@actions/artifact` dependency there. It checks GitHub's internal artifact listing before the Pages deploy action runs; see [deployment behavior](DEPLOYMENT.md#how-the-hosted-data-stays-current).
 
 After changing the interface, inspect it at desktop and narrow mobile widths. Check loading and error states, change Congress, search for a member, and verify that the selected member's numbers match the generated JSON.
 
