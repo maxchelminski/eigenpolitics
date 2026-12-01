@@ -435,6 +435,9 @@ async function run() {
       assert.ok((await page.locator("#comparison-panel svg > title").allTextContents()).every(title => /spectral/i.test(title)));
     }
     await page.locator("#compare-button").click();
+    await page.locator("#history-metric").selectOption("cross_aisle_walk_prob");
+    assert.match(await page.locator("#history-chart-title").innerText(), /cross the aisle/i);
+    assert.ok((await page.locator("#history-chart .chart-tick").allTextContents()).some(t => t.includes("%")), "Walk probability chart formats y-axis as percent");
     await page.locator("#history-metric").selectOption("gini_betweenness");
     assert.match(await page.locator("#history-chart-title").innerText(), /concentrated/);
     await page.locator("#history-metric").selectOption("fiedler_value");
@@ -442,7 +445,31 @@ async function run() {
     await waitForCongress(first.congress);
     await assertTimeline(first.congress);
     await selectCongress(current.congress);
-    results.push("Timeline point and historical selection, measure switching, comparison");
+    results.push("Timeline point and historical selection, measure switching (including walk probability), comparison");
+
+    await page.locator('[data-view="spectral"]').click();
+    await clickWhitespace(page);
+    assert.equal(await page.locator("#walk-nudge-button").isVisible(), true, "Chart nudge pill is visible before selecting a senator");
+    assert.equal(await page.locator("#nudge-simulate-button").isVisible(), true, "Sidebar nudge button is visible before selecting a senator");
+    assert.ok(await page.locator("#walk-nudge-box .walk-pick-chip").count() >= 2, "Representative sponsor quick-picks are offered");
+    await page.locator("#nudge-simulate-button").click();
+    await page.locator("#walk-report").waitFor();
+    await page.locator("#walk-overlay").waitFor();
+    assert.equal(await page.locator("#walk-nudge-button").isVisible(), false, "Chart nudge pill hides once a senator is selected");
+    assert.match(await page.locator("#walk-report").innerText(), /Trapped|0%/i, "119th Senate walk reports trapped / 0% cross-aisle reach");
+    await page.locator("#walk-compare-96").click();
+    await waitForCongress(96);
+    await page.locator("#walk-report").waitFor();
+    await page.locator("#walk-overlay").waitFor();
+    assert.match(await page.locator("#walk-simulator").innerText(), /9[5-9]\.\d%/, "96th Senate shows ~97-99% exact 10-step cross-aisle probability");
+    await page.locator("#walk-steps-input").fill("5");
+    await page.locator("#walk-steps-input").dispatchEvent("change");
+    assert.equal(await page.locator("#walk-overlay").getAttribute("data-steps"), "5");
+    await page.locator("#clear-walk-button").click();
+    assert.equal(await page.locator("#walk-overlay").count(), 0);
+    await selectCongress(current.congress);
+    await clickWhitespace(page);
+    results.push("Unselected discovery nudges, bill random walk simulation, step controls, and 96th Senate historical contrast");
 
     await page.locator("summary").filter({ hasText: "Data provenance" }).click();
     const download = page.waitForEvent("download");

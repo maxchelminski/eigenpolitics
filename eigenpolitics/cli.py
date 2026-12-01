@@ -17,8 +17,8 @@ from .data import atomic_write, fetch_csv, json_bytes, utc_now
 
 SUMMARY_KEYS = (
     "congress", "start_year", "end_year", "members", "rollcalls", "last_vote_date",
-    "fiedler_value", "sweep_conductance", "mean_betweenness", "max_betweenness",
-    "gini_betweenness", "data_file",
+    "fiedler_value", "sweep_conductance", "cross_aisle_walk_prob",
+    "mean_betweenness", "max_betweenness", "gini_betweenness", "data_file",
 )
 
 
@@ -68,7 +68,7 @@ def publish(results: list[dict], output: Path) -> dict:
     if len({result["congress"] for result in results}) != len(results):
         raise ValueError("Cannot publish duplicate Congress numbers.")
     for result in results:
-        existing[result["congress"]] = {key: result[key] for key in SUMMARY_KEYS}
+        existing[result["congress"]] = {key: result[key] for key in SUMMARY_KEYS if key in result}
     updated = {result["congress"]: result for result in results}
 
     def published_congresses() -> Iterable[dict]:

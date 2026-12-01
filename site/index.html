@@ -4,96 +4,98 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#102a2a">
-  <meta name="description" content="Explore the spectral geometry of United States Senate voting networks. An interactive research companion to Eigenpolitics.">
-  <title>Eigenpolitics — The geometry of the Senate</title>
+  <meta name="description" content="Spectral network analysis of United States Senate roll-call voting across 119 Congresses, with an interactive bill random-walk simulator.">
+  <title>Eigenpolitics — Spectral analysis of the U.S. Senate</title>
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#explorer">Skip to the explorer</a>
+  <a class="skip-link" href="#explorer">Skip to explorer</a>
   <header class="masthead">
     <a class="brand" href="./" aria-label="Eigenpolitics home"><img src="assets/mark.svg" alt="" width="32" height="32">eigenpolitics<span class="brand-dot">.</span></a>
-    <nav aria-label="Main navigation"><a href="#explorer">Explorer</a><a href="#history">Through time</a><a href="#research">The research <span aria-hidden="true">↗</span></a></nav>
-    <span class="edition">A SENATE RESEARCH OBSERVATORY</span>
+    <nav aria-label="Main navigation"><a href="#explorer">Explorer</a><a href="#history">History</a><a href="#research">Method &amp; thesis <span aria-hidden="true">↗</span></a></nav>
+    <span class="edition">U.S. SENATE · 1789–PRESENT</span>
   </header>
   <main>
     <section class="intro" aria-labelledby="page-title">
       <div>
-        <p class="eyebrow"><span class="small-line"></span> POLITICAL NETWORKS / SPECTRAL GRAPH THEORY</p>
+        <p class="eyebrow"><span class="small-line"></span> U.S. SENATE / SPECTRAL GRAPH THEORY</p>
         <h1 id="page-title">The geometry of<br>a divided <em>Senate.</em></h1>
       </div>
       <div class="intro-note">
-        <p>Every vote leaves a pattern. Explore how those patterns connect senators, reveal divisions, and change across American history.</p>
-        <div class="snapshot"><span class="status-dot"></span><span id="snapshot-status">Loading the research snapshot…</span></div>
-        <p class="micro">Computed from Voteview roll calls. Updates appear when the data pipeline runs.</p>
+        <p>Each Senate is modeled as a weighted network of roll-call voting correlations. Inspect partisan clusters, follow returning senators across terms, and simulate how a bill travels through the chamber.</p>
+        <div class="snapshot"><span class="status-dot"></span><span id="snapshot-status">Loading snapshot…</span></div>
+        <p class="micro">Voteview roll-call records · Congresses 1–119</p>
       </div>
     </section>
     <div id="load-error" class="error-message" role="alert" hidden></div>
     <div id="workspace" aria-busy="true">
-      <section id="explorer" class="explorer" aria-labelledby="explorer-title">
+      <section id="explorer" class="explorer" aria-labelledby="congress-current">
         <div class="section-top">
-          <div class="section-title"><span class="section-number">01</span><h2 id="explorer-title">Inside the chamber</h2></div>
-          <div class="congress-control"><span id="congress-current" class="congress-current">Loading Congress…</span><button id="compare-button" class="text-button" type="button" aria-pressed="false">Compare with 1979–81 <span aria-hidden="true">↗</span></button></div>
+          <div class="section-title">
+            <h2 id="congress-current">Loading Congress…</h2>
+            <span id="congress-meta" class="congress-meta"></span>
+          </div>
+          <div class="congress-control"><button id="compare-button" class="text-button" type="button" aria-pressed="false">Compare with 96th (1979–81) <span aria-hidden="true">↗</span></button></div>
         </div>
         <div class="stats-grid" id="stats" aria-live="polite"></div>
         <div class="chart-layout">
           <div class="plot-panel">
-            <div class="plot-heading"><div><p class="eyebrow" id="plot-eyebrow">SPECTRAL EMBEDDING</p><h3 id="plot-title">Two dimensions of division</h3></div><div class="view-tabs" role="group" aria-label="Chart view"><button type="button" data-view="spectral" aria-pressed="true">Geometry</button><button type="button" data-view="aligned" aria-pressed="false">Aligned</button><button type="button" data-view="network" aria-pressed="false">Network</button><button type="button" data-view="brokerage" aria-pressed="false">Brokerage</button></div></div>
+            <div class="plot-heading"><div><p class="eyebrow" id="plot-eyebrow">SPECTRAL GEOMETRY</p><h3 id="plot-title">Laplacian embedding</h3></div><div class="view-tabs" role="group" aria-label="Chart view"><button type="button" data-view="spectral" aria-pressed="true">Geometry</button><button type="button" data-view="aligned" aria-pressed="false">Aligned</button><button type="button" data-view="network" aria-pressed="false">Network</button><button type="button" data-view="brokerage" aria-pressed="false">Brokerage</button></div></div>
             <div class="plot-toolbar"><div id="party-legend" class="legend" aria-label="Party legend"></div><label class="search-label" for="senator-search"><span aria-hidden="true">⌕</span><input id="senator-search" type="search" placeholder="Find a senator" autocomplete="off"></label></div>
-            <div class="plot-navigation"><div class="zoom-controls" role="group" aria-label="Chart zoom"><button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button><output id="zoom-level" aria-live="polite">100%</output><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-reset" type="button">Reset</button></div><p id="plot-navigation-help" class="plot-navigation-help"><span class="scroll-help">Scroll to zoom · </span>Drag to pan · <span class="desktop-clear-help">Click</span><span class="mobile-clear-help">Tap</span> empty space to clear</p></div>
+            <div class="plot-navigation"><div class="zoom-controls" role="group" aria-label="Chart zoom"><button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button><output id="zoom-level" aria-live="polite">100%</output><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-reset" type="button">Reset</button></div><button id="walk-nudge-button" class="walk-nudge-pill" type="button">Simulate a bill walk →</button><p id="plot-navigation-help" class="plot-navigation-help"><span class="scroll-help">Scroll to zoom · </span>Drag to pan · <span class="desktop-clear-help">Click</span><span class="mobile-clear-help">Tap</span> empty space to clear</p></div>
             <div id="alignment-status" class="alignment-status" hidden></div>
             <div class="network-controls" id="network-controls" hidden><label for="edge-threshold">Show ties with weight ≥ <output id="threshold-value">0.80</output></label><input type="range" id="edge-threshold" min="0.5" max="0.99" step="0.01" value="0.80"><span id="edge-count"></span></div>
             <div id="main-chart" class="main-chart" aria-live="polite" aria-describedby="plot-navigation-help"></div>
             <div id="search-results" class="search-results" hidden></div>
             <div class="plot-footer"><span id="plot-source">Fixed axes · Select a senator</span><span id="plot-range"></span></div>
           </div>
-          <aside class="insight-panel" aria-labelledby="insight-title">
-            <p class="eyebrow">READING THE NETWORK</p>
-            <h3 id="insight-title">A chamber,<br>reconstructed.</h3>
-            <p id="view-description">Each point is a senator. Nearby positions reflect similar patterns in the weighted voting network. Party colors are added after the analysis.</p>
-            <div id="senator-detail" class="senator-detail"><span class="detail-label">EXPLORE A POINT</span><p>Select a dot or search by name to see a senator’s coordinates and brokerage.</p></div>
+          <aside class="insight-panel" aria-label="Senator inspector and bill walk simulator">
+            <p id="view-description" class="view-description">Each point is a senator positioned by the normalized Laplacian’s first two non-trivial eigenvectors (v₂, v₃). Party colors are applied after computation.</p>
+            <div id="senator-detail" class="senator-detail"><span class="detail-label">EXPLORE A POINT</span><p>Select a senator on the chart or search by name to inspect their record and simulate a bill’s random walk.</p></div>
             <div class="interpretation" hidden><span class="note-mark">↳</span><p id="interpretation-text"></p></div>
           </aside>
         </div>
         <div class="timeline-panel" aria-label="Congress timeline">
           <div class="timeline-heading">
-            <div><label class="eyebrow" for="congress-slider">MOVE THROUGH THE SENATE</label><output id="congress-readout" for="congress-slider">Loading…</output></div>
+            <div><label class="eyebrow" for="congress-slider">CONGRESS TIMELINE</label><output id="congress-readout" for="congress-slider">Loading…</output></div>
             <div class="timeline-navigation"><span id="timeline-status" role="status"></span><button id="congress-prev" type="button" aria-label="Previous Congress" disabled>←</button><button id="congress-next" type="button" aria-label="Next Congress" disabled>→</button></div>
           </div>
           <input id="congress-slider" type="range" min="0" max="118" step="1" value="118" aria-describedby="timeline-help" disabled>
           <div id="congress-dots" class="timeline-dots" role="group" aria-label="Select a Congress"></div>
           <div id="congress-years" class="timeline-years" aria-hidden="true"></div>
-          <p id="timeline-help" class="timeline-help">Drag to update, select a point, or use the arrow keys.</p>
+          <p id="timeline-help" class="timeline-help">Drag, click a tick, or use the arrow keys.</p>
         </div>
         <div id="comparison-panel" class="comparison-panel" hidden></div>
         <p id="data-notes" class="data-notes"></p>
         <details id="outlier-inspector" class="outlier-inspector" open hidden>
-          <summary>Inspect the 119th Congress voting records</summary>
+          <summary>119th Congress notable &amp; short records</summary>
           <div class="outlier-body">
-            <p>Select a name to locate the point and inspect its record. Every Congress uses the same minimum: 20 usable votes and 10% of usable Senate roll calls.</p>
+            <p>Select a senator to locate their point and inspect record coverage. Every Congress requires at least 20 usable votes and 10% of usable Senate roll calls.</p>
             <div id="outlier-list" class="outlier-list"></div>
             <p id="outlier-office-note"></p>
-            <p class="outlier-caution">The threshold removes very short records. Partial service can still affect spectral positions because missing votes are encoded as zero.</p>
+            <p class="outlier-caution">This threshold excludes very short records, but partial service still affects spectral positions because missing votes are encoded as zero.</p>
           </div>
         </details>
       </section>
       <section id="history" class="history-section" aria-labelledby="history-title">
-        <div class="section-top"><div class="section-title"><span class="section-number">02</span><h2 id="history-title">A longer view</h2></div><label class="metric-control" for="history-metric">MEASURE<select id="history-metric"><option value="fiedler_value">Spectral connectivity · λ₂</option><option value="sweep_conductance">Sweep conductance</option><option value="mean_betweenness">Mean brokerage</option><option value="gini_betweenness">Brokerage inequality · Gini</option></select></label></div>
-        <div class="history-panel"><div class="history-heading"><h3 id="history-chart-title">How connected is the chamber?</h3><p id="history-description">Lower λ₂ indicates weaker connectivity in this weighted voting graph.</p></div><div id="history-chart" class="history-chart"></div><div class="history-footer"><span>One point per Congress. Select a point to explore it above.</span><span id="history-range"></span></div></div>
+        <div class="section-top"><div class="section-title"><h2 id="history-title">Historical trajectory</h2></div><label class="metric-control" for="history-metric">MEASURE<select id="history-metric"><option value="fiedler_value">Spectral connectivity · λ₂</option><option value="cross_aisle_walk_prob">Cross-aisle walk probability · 10 steps</option><option value="sweep_conductance">Sweep conductance</option><option value="mean_betweenness">Mean brokerage</option><option value="gini_betweenness">Brokerage inequality · Gini</option></select></label></div>
+        <div class="history-panel"><div class="history-heading"><h3 id="history-chart-title">How connected is the chamber?</h3><p id="history-description">Lower λ₂ indicates a sharper bottleneck in the weighted voting graph.</p></div><div id="history-chart" class="history-chart"></div><div class="history-footer"><span>Click any Congress to load it above.</span><span id="history-range"></span></div></div>
       </section>
     </div>
     <section id="research" class="research-section" aria-labelledby="research-title">
-      <div class="research-intro"><p class="eyebrow">03 / FROM THE THESIS</p><h2 id="research-title">From roll calls<br>to structure.</h2><p>Eigenpolitics uses the mathematics of networks to study the Senate. This explorer extends the original master’s thesis with reproducible data and an inspectable, evolving research companion.</p><a class="paper-link" href="research/thesis.pdf" target="_blank" rel="noopener">Read the master’s thesis <span aria-hidden="true">↗</span></a></div>
-      <div class="method-steps"><article><span>01</span><div><h3>Encode the votes</h3><p>Yea, paired yea, and announced yea become +1; corresponding nay positions become −1. Other recorded codes and missing entries become 0. Attendance and periods outside a member’s service therefore matter.</p></div></article><article><span>02</span><div><h3>Construct the graph</h3><p>Pearson correlation becomes a nonnegative weight, (r + 1) / 2. Remove self-loops and decompose the normalized graph Laplacian to reveal its spectral geometry.</p></div></article><article><span>03</span><div><h3>Inspect the divisions</h3><p>λ₂ summarizes connectivity. A Fiedler sweep estimates a low-conductance cut. Betweenness measures shortest-path brokerage in a thresholded network.</p></div></article></div>
+      <div class="research-intro"><p class="eyebrow">FROM THE THESIS</p><h2 id="research-title">From roll calls<br>to network structure.</h2><p>Built from Maximilian Chelminski’s 2026 master’s thesis, <em>Eigen-Politics: A Spectral Analysis of the US Senate</em>. Each Congress is reconstructed from Voteview roll calls via normalized Laplacian eigendecomposition.</p><a class="paper-link" href="research/thesis.pdf" target="_blank" rel="noopener">Read the master’s thesis <span aria-hidden="true">↗</span></a></div>
+      <div class="method-steps"><article><span>01</span><div><h3>Encode the votes</h3><p>Yea, paired yea, and announced yea become +1; corresponding nay positions become −1. Other codes and missing entries become 0, so attendance and partial service affect similarity.</p></div></article><article><span>02</span><div><h3>Construct the graph</h3><p>Pairwise Pearson correlation becomes a nonnegative weight, (r + 1) / 2. Self-loops are removed before decomposing the normalized graph Laplacian.</p></div></article><article><span>03</span><div><h3>Measure divisions &amp; random walks</h3><p>λ₂ and sweep conductance capture network bottlenecks, betweenness identifies shortest-path brokers on ties ≥ 0.5, and the random-walk Laplacian (L<sub>rw</sub> = I − D⁻¹W) defines the Markov chain used to simulate bills crossing the aisle.</p></div></article></div>
     </section>
     <section class="methodology-section" aria-label="Methodology and data details">
-      <details><summary>What these measures can—and cannot—tell us</summary><div class="details-body"><p>These are descriptive properties of a constructed voting graph. They do not measure a senator’s influence directly, establish causation, or isolate polarization from the agenda and attendance. A Congress is a two-year cohort, so replacement members can appear alongside predecessors.</p><p>Aligned positions describe relative voting-network structure. The fit removes the shared senators’ collective translation and orientation, so it cannot measure a chamber-wide policy shift. Changing agendas, membership, missing votes, and eigenvector stability can still move points. Network ties show transformed correlation, not a percentage of votes in agreement.</p><p>The displayed sweep conductance is the best cut found along a sorted spectral coordinate, an upper-bound estimate of minimum conductance—not an exact Cheeger constant. The Gini coefficient describes the distribution of computed brokerage.</p></div></details>
-      <details id="alignment-info"><summary>How shared-senator alignment works</summary><div class="details-body"><div id="alignment-diagnostics"></div><p>The Geometry tab shows the original spectral coordinates and opens by default. The separate Aligned tab fits each two-dimensional spectral embedding to the preceding aligned Congress using senators present in both, starting with the first Congress. Rigid Procrustes alignment allows rotation, reflection, and translation, with no stretching or rescaling. This preserves within-Congress distances, eigenvalues, conductance, and brokerage. Network and Brokerage retain the original coordinates.</p><p>Shared senators are fitted as a group; they are not individually pinned. Their remaining displacement describes movement relative to that group. Selecting a senator keeps them tracked across the timeline. In Aligned, a hollow marker shows their preceding Congress’s position when both records belong to the same alignment segment. Click empty plot space to clear the selection.</p><p>Use the zoom buttons or scroll over the plot to inspect a cluster, then drag to pan. Each view keeps its viewport while you change Congress. Reset restores that view’s fixed global axes; comparison charts always show the global frame. Zoom changes the display only, not the coordinates or analysis.</p><p>At least three shared senators with a full-rank two-dimensional fit are required. A missing Congress or degenerate fit starts a new segment; links are never drawn across that break. Relative residuals above 0.5 are flagged as weak fits. Chaining many Congresses can accumulate alignment uncertainty. The aligned axes mix the two eigenvectors and are not separately the original Fiedler and third-eigenvector axes.</p><p>Method: <a href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.linalg.orthogonal_procrustes.html" target="_blank" rel="noopener">orthogonal Procrustes</a>, applied to centered shared-member coordinates, then translated to the previous frame. It uses only the thesis-derived spectral positions.</p></div></details>
-      <details><summary>Data provenance and refresh status</summary><div class="details-body"><p>Source: <a href="https://voteview.com/data" target="_blank" rel="noopener">Voteview congressional roll-call data</a>. The site reads a locally generated snapshot and checks for a new manifest periodically while open. Collection and computation happen in the Python pipeline, not in the browser.</p><pre id="provenance-output">Loading provenance…</pre><a id="download-congress" href="data/index.json" download>Download selected Congress JSON</a><span class="download-divider">/</span><button class="inline-button" id="download-csv" type="button">Download historical metrics CSV</button></div></details>
+      <details><summary>How the bill random walk works—and its limits</summary><div class="details-body"><p>On the thresholded similarity graph (retaining nonnegative-correlation ties, W<sub>ij</sub> ≥ 0.5, i.e. Pearson r<sub>ij</sub> ≥ 0), each step from senator <em>i</em> moves to neighbor <em>j</em> with probability P<sub>ij</sub> = W<sub>ij</sub> / Σ<sub>k</sub> W<sub>ik</sub>. In matrix form, P = D⁻¹W = I − L<sub>rw</sub>, where L<sub>rw</sub> is the random-walk Laplacian.</p><p>Clicking <strong>Simulate bill walk</strong> runs a live stochastic Markov draw in the browser—nothing is pre-recorded, so clicking again produces a new random path. Alongside that single draw, the panel solves the exact absorbing Markov chain for both the k-step crossing probability and the expected number of steps to cross (hitting time) to the opposite party (or opposite Fiedler sweep bloc for Independents and pre-1855 party systems).</p><p>Because negatively correlated pairs (r &lt; 0) are excluded from this walk graph, a Congress with zero cross-party nonnegative ties—such as the 119th Senate—splits into disconnected components with an exact infinite expected hitting time (∞). By contrast, the unthresholded Laplacian graph used for λ₂ retains small positive weights (r + 1) / 2 even for opposing voters. This simulator is a structural network model, not a forecast of whether a real bill will pass.</p></div></details>
+      <details><summary>What these measures can—and cannot—tell us</summary><div class="details-body"><p>These metrics describe a constructed voting graph. They do not directly measure a senator’s influence, establish causation, or separate ideology from floor agenda and attendance. Because each Congress is a two-year cohort, replacement senators appear alongside predecessors.</p><p>Aligned positions describe relative voting-network structure after removing shared senators’ collective translation, rotation, and reflection, so they cannot measure a chamber-wide policy shift. Network ties show transformed correlation, not a percentage of votes in agreement.</p><p>Sweep conductance is the best cut found along the sorted degree-adjusted Fiedler coordinate—an upper-bound estimate of minimum conductance, not an exact Cheeger constant.</p></div></details>
+      <details id="alignment-info"><summary>How shared-senator alignment works</summary><div class="details-body"><div id="alignment-diagnostics"></div><p>Geometry shows each Congress’s original spectral coordinates. The Aligned tab fits each two-dimensional embedding to the preceding aligned Congress using senators present in both, via rigid <a href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.linalg.orthogonal_procrustes.html" target="_blank" rel="noopener">orthogonal Procrustes</a> (rotation, reflection, and translation—no rescaling). Within-Congress distances, eigenvalues, conductance, and brokerage are unchanged.</p><p>Selecting a senator tracks them across the timeline. In Aligned view, a hollow marker shows their preceding Congress’s position when both belong to the same segment. At least three shared senators with a full-rank 2D fit are required; gaps or degenerate fits start a new segment, and relative residuals above 0.5 are flagged as weak.</p></div></details>
+      <details><summary>Data provenance and exports</summary><div class="details-body"><p>Source: <a href="https://voteview.com/data" target="_blank" rel="noopener">Voteview congressional roll-call data</a>. The Python pipeline fetches and computes snapshots; the browser reads static JSON files and checks periodically for a newer manifest.</p><pre id="provenance-output">Loading provenance…</pre><a id="download-congress" href="data/index.json" download>Download selected Congress JSON</a><span class="download-divider">/</span><button class="inline-button" id="download-csv" type="button">Download historical metrics CSV</button></div></details>
     </section>
   </main>
-  <footer><a class="brand footer-brand" href="./">eigenpolitics<span class="brand-dot">.</span></a><p>Spectral graph theory meets the United States Senate.</p><a href="https://voteview.com/" target="_blank" rel="noopener">Data by Voteview ↗</a><a href="https://github.com/maxchelminski/eigenpolitics/blob/main/LICENSING.md" target="_blank" rel="noopener">Rights &amp; licensing</a><span class="footer-tag">RESEARCH IN PROGRESS</span></footer>
+  <footer><a class="brand footer-brand" href="./">eigenpolitics<span class="brand-dot">.</span></a><p>Spectral network analysis of the U.S. Senate.</p><a href="https://voteview.com/" target="_blank" rel="noopener">Data by Voteview ↗</a><a href="https://github.com/maxchelminski/eigenpolitics/blob/main/LICENSING.md" target="_blank" rel="noopener">Rights &amp; licensing</a></footer>
   <div id="toast" role="status" class="toast" hidden></div>
 </body>
 </html>

@@ -11,8 +11,8 @@ from scipy.linalg import eigh
 from scipy.sparse.csgraph import laplacian
 
 from eigenpolitics.analysis import (
-    analyze_congress, centrality_graph, current_congress, gini, orient_vector,
-    prepare_votes, similarity_matrix, sweep_conductance,
+    analyze_congress, centrality_graph, cross_aisle_walk_probability, current_congress,
+    gini, orient_vector, prepare_votes, similarity_matrix, sweep_conductance,
 )
 
 
@@ -291,6 +291,27 @@ class ScientificTests(unittest.TestCase):
         self.assertEqual(current_congress(date(2026, 10, 20)), 119)
         self.assertEqual(current_congress(date(2027, 1, 2)), 119)
         self.assertEqual(current_congress(date(2027, 1, 3)), 120)
+
+    def test_cross_aisle_walk_probability_disconnected_and_connected(self):
+        # Two completely separated party blocks (no edges >= 0.5 across parties) -> 0.0
+        disconnected = np.array([
+            [0.0, 0.9, 0.2, 0.2],
+            [0.9, 0.0, 0.2, 0.2],
+            [0.2, 0.2, 0.0, 0.9],
+            [0.2, 0.2, 0.9, 0.0],
+        ])
+        parties = np.array([100, 100, 200, 200])
+        self.assertEqual(cross_aisle_walk_probability(disconnected, parties, [0, 1], steps=10), 0.0)
+        # Complete uniform graph with equal weights >= 0.5 -> high crossing probability
+        connected = np.array([
+            [0.0, 0.8, 0.8, 0.8],
+            [0.8, 0.0, 0.8, 0.8],
+            [0.8, 0.8, 0.0, 0.8],
+            [0.8, 0.8, 0.8, 0.0],
+        ])
+        # Each step has 2/3 chance of jumping to opposite party -> 1 - (1/3)^1 = 2/3 in 1 step
+        self.assertAlmostEqual(cross_aisle_walk_probability(connected, parties, [0, 1], steps=1), 2 / 3)
+        self.assertAlmostEqual(cross_aisle_walk_probability(connected, parties, [0, 1], steps=2), 1 - (1 / 3) ** 2)
 
 
 if __name__ == "__main__":

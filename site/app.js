@@ -2,14 +2,43 @@
 
 const $ = (selector) => document.querySelector(selector);
 const SVG_NS = "http://www.w3.org/2000/svg";
+const DEFAULT_WALK_STEPS = 10;
+const WALK_STEP_PRESETS = [5, 10, 20, 30];
 const palette = { 100: "#528bb0", 200: "#cb785b", 328: "#9a9468", 1: "#9c8259", 9: "#70966c", 13: "#70966c", 22: "#b2934f", 29: "#c5a54f", 37: "#9786ad", 46: "#4e9691", 112: "#778aaf", 370: "#979659", 380: "#b6819d" };
-const state = { index: null, data: null, view: "spectral", get aligned() { return this.view === "aligned"; }, zoom: {}, selected: null, selectedName: "", previousData: null, previousStatus: "none", query: "", threshold: 0.8, request: 0, target: null, compare: false, cache: new Map(), pending: new Map(), generation: 0, axes: null };
+const state = {
+  index: null,
+  data: null,
+  view: "spectral",
+  get aligned() { return this.view === "aligned"; },
+  zoom: {},
+  selected: null,
+  selectedName: "",
+  previousData: null,
+  previousStatus: "none",
+  query: "",
+  threshold: 0.8,
+  request: 0,
+  target: null,
+  compare: false,
+  cache: new Map(),
+  pending: new Map(),
+  generation: 0,
+  axes: null,
+  walkSteps: DEFAULT_WALK_STEPS,
+  walk: null,
+  walkTimer: null,
+  bench96: null,
+  bench96Loading: false,
+};
+const walkModelCache = new WeakMap();
 let chartSequence = 0;
+
 const metricInfo = {
-  fiedler_value: ["How connected is the chamber?", "Lower λ₂ indicates weaker connectivity in this weighted voting graph.", "Normalized Laplacian · λ₂"],
-  sweep_conductance: ["Where does the network separate?", "Lower sweep conductance means a smaller cut relative to the smaller group’s volume.", "Fiedler sweep conductance"],
-  mean_betweenness: ["How is brokerage distributed?", "Mean shortest-path betweenness in the thresholded voting graph.", "Mean betweenness"],
-  gini_betweenness: ["How concentrated is brokerage?", "A higher Gini means more unequal computed brokerage. It is not a direct measure of political power.", "Gini coefficient"],
+  fiedler_value: ["How connected is the chamber?", "Lower λ₂ indicates a sharper bottleneck in the weighted voting graph.", "Normalized Laplacian · λ₂", false],
+  cross_aisle_walk_prob: ["How likely is a bill walk to cross the aisle?", "Exact probability that a 10-step random walk (P = D⁻¹W on ties ≥ 0.5) reaches the opposite party or bloc.", "Cross-aisle walk probability (10 steps)", true],
+  sweep_conductance: ["How clean is the main divide?", "Share of voting-tie weight crossing the best spectral cut (upper bound on the Cheeger constant).", "Fiedler sweep conductance", false],
+  mean_betweenness: ["How much brokerage exists?", "Mean shortest-path betweenness on the thresholded voting graph (ties ≥ 0.5).", "Mean betweenness", false],
+  gini_betweenness: ["How concentrated is brokerage?", "Higher Gini indicates computed brokerage is concentrated in fewer senators.", "Gini coefficient", false],
 };
 
 function el(tag, attrs = {}, text = null) {
@@ -27,16 +56,30 @@ function html(tag, className, text) {
 function format(value, digits = 3) {
   return Number.isFinite(Number(value)) && value !== null ? Number(value).toFixed(digits) : "—";
 }
+function percent(value, digits = 1) {
+  return Number.isFinite(Number(value)) && value !== null ? `${(Number(value) * 100).toFixed(digits)}%` : "—";
+}
 function number(value) { return Number(value || 0).toLocaleString("en-US"); }
 function ordinal(value) { const v = Number(value), t = v % 100; return `${v}${t >= 11 && t <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[v % 10] || "th")}`; }
 function period(d) { return `${d.start_year}–${String(d.end_year).slice(-2)}`; }
 function partyColor(n) { return palette[n.party_code] || "#87988a"; }
+function partyShort(n) {
+  if (n.party_code === 100) return "D";
+  if (n.party_code === 200) return "R";
+  if (n.party_code === 328) return "I";
+  return n.party ? n.party[0] : "?";
+}
 function prettyName(name) {
   if (!name) return "Unknown member";
   const parts = String(name).split(", ");
   if (parts.length < 2) return name;
   const surname = parts[0].toLowerCase().replace(/(^|[-\s])\S/g, (letter) => letter.toUpperCase());
   return `${parts.slice(1).join(", ")} ${surname}`;
+}
+function shortSurname(name) {
+  if (!name) return "Unknown";
+  const surname = String(name).split(", ")[0];
+  return surname.toLowerCase().replace(/(^|[-\s])\S/g, (letter) => letter.toUpperCase());
 }
 function dateLabel(value) {
   if (!value) return "unavailable";
@@ -58,6 +101,376 @@ function safeDataPath(value) {
   if (typeof value !== "string" || !/^congresses\/\d+\.json$/.test(value)) throw new Error("The data manifest contains an invalid file path.");
   return `data/${value}`;
 }
+
+/* ---------- Random Walk Laplacian (L_rw = I - D^-1 W) Engine ---------- */
+
+function buildWalkModel(data) {
+  if (walkModelCache.has(data)) return walkModelCache.get(data);
+  const nodes = data.nodes;
+  const n = nodes.length;
+  const idToIndex = new Map(nodes.map((node, index) => [String(node.id), index]));
+  const rawAdj = Array.from({ length: n }, () => []);
+  const degrees = new Float64Array(n);
+  for (const edge of (data.edges || [])) {
+    const u = idToIndex.get(String(edge.source));
+    const v = idToIndex.get(String(edge.target));
+    const w = Number(edge.weight);
+    if (u === undefined || v === undefined || u === v || !(w > 0)) continue;
+    rawAdj[u].push({ to: v, weight: w });
+    rawAdj[v].push({ to: u, weight: w });
+    degrees[u] += w;
+    degrees[v] += w;
+  }
+  const transitions = rawAdj.map((list, index) => {
+    const deg = degrees[index];
+    if (!(deg > 0)) return [{ to: index, prob: 1, cum: 1 }];
+    let acc = 0;
+    return list.map((item, idx) => {
+      const prob = item.weight / deg;
+      acc += prob;
+      return { to: item.to, prob, cum: idx === list.length - 1 ? 1 : acc };
+    });
+  });
+  const hasDem = nodes.some(node => node.party_code === 100);
+  const hasRep = nodes.some(node => node.party_code === 200);
+  const sweepSet = new Set((data.sweep_partition || []).map(String));
+  const model = { data, nodes, n, idToIndex, transitions, degrees, hasDem, hasRep, sweepSet, dpCache: new Map() };
+  walkModelCache.set(data, model);
+  return model;
+}
+
+function targetSpecFor(model, startIdx) {
+  const src = model.nodes[startIdx];
+  const mask = new Uint8Array(model.n);
+  let label = "the opposite bloc";
+  let key = "";
+  if (model.hasDem && model.hasRep && src.party_code === 100) {
+    key = "rep";
+    label = "a Republican";
+    for (let i = 0; i < model.n; i++) if (model.nodes[i].party_code === 200) mask[i] = 1;
+  } else if (model.hasDem && model.hasRep && src.party_code === 200) {
+    key = "dem";
+    label = "a Democrat";
+    for (let i = 0; i < model.n; i++) if (model.nodes[i].party_code === 100) mask[i] = 1;
+  } else {
+    const srcInSweep = model.sweepSet.has(String(src.id));
+    key = srcInSweep ? "sweep0" : "sweep1";
+    let repCount = 0, demCount = 0, total = 0;
+    for (let i = 0; i < model.n; i++) {
+      if (model.sweepSet.has(String(model.nodes[i].id)) !== srcInSweep) {
+        mask[i] = 1;
+        total++;
+        if (model.nodes[i].party_code === 200) repCount++;
+        if (model.nodes[i].party_code === 100) demCount++;
+      }
+    }
+    if (total > 0 && repCount / total > 0.85) label = "a Republican";
+    else if (total > 0 && demCount / total > 0.85) label = "a Democrat";
+  }
+  return { key, mask, label };
+}
+
+function hittingProbabilitiesForMask(model, key, mask, steps) {
+  const cacheKey = `${key}:${steps}`;
+  if (model.dpCache.has(cacheKey)) return model.dpCache.get(cacheKey);
+  const n = model.n;
+  let dp = new Float64Array(n);
+  for (let i = 0; i < n; i++) dp[i] = mask[i] ? 1 : 0;
+  let next = new Float64Array(n);
+  for (let step = 0; step < steps; step++) {
+    for (let i = 0; i < n; i++) {
+      if (mask[i]) {
+        next[i] = 1;
+        continue;
+      }
+      let sum = 0;
+      const row = model.transitions[i];
+      for (let e = 0; e < row.length; e++) sum += row[e].prob * dp[row[e].to];
+      next[i] = sum;
+    }
+    const tmp = dp; dp = next; next = tmp;
+  }
+  model.dpCache.set(cacheKey, dp);
+  return dp;
+}
+
+function exactChamberCrossProb(data, steps) {
+  if (steps === DEFAULT_WALK_STEPS && Number.isFinite(data.cross_aisle_walk_prob)) {
+    return data.cross_aisle_walk_prob;
+  }
+  const model = buildWalkModel(data);
+  const key = `chamber:${steps}`;
+  if (model.dpCache.has(key)) return model.dpCache.get(key);
+  let sum = 0, count = 0;
+  for (let i = 0; i < model.n; i++) {
+    const spec = targetSpecFor(model, i);
+    if (!spec.mask.some(Boolean)) continue;
+    const probs = hittingProbabilitiesForMask(model, spec.key, spec.mask, steps);
+    sum += probs[i];
+    count++;
+  }
+  const value = count ? Math.max(0, Math.min(1, sum / count)) : 0;
+  model.dpCache.set(key, value);
+  return value;
+}
+
+function solveLinearSystem(matrix, rhs) {
+  const m = rhs.length;
+  const A = matrix.map(row => Float64Array.from(row));
+  const b = Float64Array.from(rhs);
+  for (let col = 0; col < m; col++) {
+    let pivot = col, best = Math.abs(A[col][col]);
+    for (let row = col + 1; row < m; row++) {
+      const value = Math.abs(A[row][col]);
+      if (value > best) { best = value; pivot = row; }
+    }
+    if (best < 1e-12) return null;
+    if (pivot !== col) {
+      const tmpRow = A[col]; A[col] = A[pivot]; A[pivot] = tmpRow;
+      const tmpVal = b[col]; b[col] = b[pivot]; b[pivot] = tmpVal;
+    }
+    const diag = A[col][col];
+    for (let row = col + 1; row < m; row++) {
+      const factor = A[row][col] / diag;
+      if (factor === 0) continue;
+      for (let k = col + 1; k < m; k++) A[row][k] -= factor * A[col][k];
+      b[row] -= factor * b[col];
+    }
+  }
+  const x = new Float64Array(m);
+  for (let row = m - 1; row >= 0; row--) {
+    let sum = b[row];
+    for (let k = row + 1; k < m; k++) sum -= A[row][k] * x[k];
+    x[row] = sum / A[row][row];
+  }
+  return x;
+}
+
+function expectedHittingTimesForMask(model, key, mask) {
+  const cacheKey = `hit:${key}`;
+  if (model.dpCache.has(cacheKey)) return model.dpCache.get(cacheKey);
+  const n = model.n;
+  const reach = new Uint8Array(mask);
+  const queue = [];
+  for (let i = 0; i < n; i++) if (mask[i]) queue.push(i);
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    for (const edge of model.transitions[cur]) {
+      if (!reach[edge.to]) {
+        reach[edge.to] = 1;
+        queue.push(edge.to);
+      }
+    }
+  }
+  const h = new Float64Array(n);
+  h.fill(Infinity);
+  const solveNodes = [];
+  const localPos = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    if (mask[i]) { h[i] = 0; continue; }
+    if (reach[i]) { localPos[i] = solveNodes.length; solveNodes.push(i); }
+  }
+  const m = solveNodes.length;
+  if (m > 0) {
+    const A = Array.from({ length: m }, (_, r) => {
+      const row = new Float64Array(m);
+      row[r] = 1;
+      for (const edge of model.transitions[solveNodes[r]]) {
+        const c = localPos[edge.to];
+        if (c !== -1) row[c] -= edge.prob;
+      }
+      return row;
+    });
+    const rhs = new Float64Array(m).fill(1);
+    const sol = solveLinearSystem(A, rhs);
+    if (sol) {
+      for (let r = 0; r < m; r++) h[solveNodes[r]] = sol[r] >= 0 ? sol[r] : Infinity;
+    }
+  }
+  model.dpCache.set(cacheKey, h);
+  return h;
+}
+
+function exactSenatorCrossProb(data, nodeId, steps) {
+  const model = buildWalkModel(data);
+  const startIdx = model.idToIndex.get(String(nodeId));
+  if (startIdx === undefined) return { prob: 0, expectedSteps: Infinity, label: "the opposite bloc" };
+  const spec = targetSpecFor(model, startIdx);
+  if (!spec.mask.some(Boolean)) return { prob: 0, expectedSteps: Infinity, label: spec.label };
+  const probs = hittingProbabilitiesForMask(model, spec.key, spec.mask, steps);
+  const hits = expectedHittingTimesForMask(model, spec.key, spec.mask);
+  return {
+    prob: Math.max(0, Math.min(1, probs[startIdx])),
+    expectedSteps: hits[startIdx],
+    label: spec.label,
+  };
+}
+
+function formatExpectedSteps(value) {
+  if (!Number.isFinite(value)) return "∞ (trapped)";
+  return `${value.toFixed(1)} steps`;
+}
+
+function benchmark96CrossProb(steps) {
+  if (steps === DEFAULT_WALK_STEPS) {
+    const summary96 = state.index?.congresses?.find(d => d.congress === 96);
+    if (Number.isFinite(summary96?.cross_aisle_walk_prob)) return summary96.cross_aisle_walk_prob;
+  }
+  if (state.bench96) return exactChamberCrossProb(state.bench96, steps);
+  if (!state.bench96Loading && state.index) {
+    const summary96 = state.index.congresses.find(d => d.congress === 96);
+    if (summary96) {
+      state.bench96Loading = true;
+      loadCongress(summary96).then(d96 => {
+        state.bench96 = d96;
+        state.bench96Loading = false;
+        renderDetail();
+      }).catch(() => { state.bench96Loading = false; });
+    }
+  }
+  return null;
+}
+
+function stopWalkTimer() {
+  if (state.walkTimer !== null) {
+    clearInterval(state.walkTimer);
+    state.walkTimer = null;
+  }
+}
+
+function clearWalk({ rerender = true } = {}) {
+  stopWalkTimer();
+  if (!state.walk) return;
+  state.walk = null;
+  if (rerender) {
+    renderWalkOverlay();
+    renderDetail();
+  }
+}
+
+function sampleNextNeighbor(row) {
+  const r = Math.random();
+  for (let i = 0; i < row.length; i++) {
+    if (r <= row[i].cum) return row[i].to;
+  }
+  return row[row.length - 1].to;
+}
+
+function simulateBillWalk(startId, { animate = true } = {}) {
+  if (!state.data) return;
+  const model = buildWalkModel(state.data);
+  const startIdx = model.idToIndex.get(String(startId));
+  if (startIdx === undefined) return;
+  stopWalkTimer();
+  const startNode = model.nodes[startIdx];
+  state.selected = startNode.id;
+  state.selectedName = prettyName(startNode.name);
+  const steps = Math.max(1, Math.min(50, Math.round(Number(state.walkSteps) || DEFAULT_WALK_STEPS)));
+  state.walkSteps = steps;
+
+  const spec = targetSpecFor(model, startIdx);
+  const pathIndices = [startIdx];
+  let cur = startIdx;
+  let firstCrossStep = null;
+  for (let step = 1; step <= steps; step++) {
+    cur = sampleNextNeighbor(model.transitions[cur]);
+    pathIndices.push(cur);
+    if (firstCrossStep === null && spec.mask[cur]) firstCrossStep = step;
+  }
+  const pathNodes = pathIndices.map(idx => model.nodes[idx]);
+  const crossFlags = pathIndices.map(idx => Boolean(spec.mask[idx]));
+  const uniqueCount = new Set(pathIndices).size;
+  const { prob: exactProb, expectedSteps } = exactSenatorCrossProb(state.data, startNode.id, steps);
+  const chamberProb = exactChamberCrossProb(state.data, steps);
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const shouldAnimate = animate && !reducedMotion;
+
+  state.walk = {
+    congress: state.data.congress,
+    startId: startNode.id,
+    steps,
+    pathNodes,
+    crossFlags,
+    shownStep: shouldAnimate ? 0 : steps,
+    firstCrossStep,
+    targetLabel: spec.label,
+    exactProb,
+    expectedSteps,
+    chamberProb,
+    uniqueCount,
+  };
+
+  highlightPoints();
+  renderDetail();
+  renderWalkOverlay();
+
+  if (shouldAnimate) {
+    const interval = Math.max(55, Math.min(180, Math.round(1600 / steps)));
+    state.walkTimer = setInterval(() => {
+      if (!state.walk || state.walk.congress !== state.data?.congress) {
+        stopWalkTimer();
+        return;
+      }
+      state.walk.shownStep++;
+      renderWalkOverlay();
+      if (state.walk.shownStep >= state.walk.steps) stopWalkTimer();
+    }, interval);
+  }
+}
+
+function representativeSponsors(data) {
+  const nodes = data.nodes;
+  if (!nodes.length) return [];
+  const picks = [];
+  const seen = new Set();
+  const add = (node) => {
+    if (node && !seen.has(node.id)) {
+      seen.add(node.id);
+      picks.push(node);
+    }
+  };
+  const byParty = (code) => nodes.filter(n => n.party_code === code).sort((a, b) => a.x - b.x);
+  const dems = byParty(100), reps = byParty(200);
+  if (dems.length && reps.length) {
+    // Pick median Democrat, median Republican, and the closest-to-center member (or top broker).
+    add(dems[Math.floor(dems.length / 2)]);
+    add(reps[Math.floor(reps.length / 2)]);
+    const topBroker = [...nodes].sort((a, b) => (b.betweenness - a.betweenness) || (Math.abs(a.x) - Math.abs(b.x)))[0];
+    const moderate = [...nodes].sort((a, b) => Math.abs(a.x) - Math.abs(b.x))[0];
+    add(topBroker && topBroker.betweenness > 0 ? topBroker : moderate);
+  } else {
+    const sorted = [...nodes].sort((a, b) => a.x - b.x);
+    add(sorted[Math.floor(sorted.length * 0.25)]);
+    add(sorted[Math.floor(sorted.length * 0.5)]);
+    add(sorted[Math.floor(sorted.length * 0.75)]);
+  }
+  return picks.slice(0, 3);
+}
+
+function launchRandomSenatorWalk() {
+  if (!state.data?.nodes?.length) return;
+  const pool = state.data.nodes;
+  const chosen = pool[Math.floor(Math.random() * pool.length)];
+  simulateBillWalk(chosen.id, { animate: true });
+}
+
+async function compareWalkIn96th() {
+  if (!state.index) return;
+  const preferredParty = state.data?.nodes?.find(n => String(n.id) === String(state.selected))?.party_code;
+  const steps = state.walkSteps;
+  await selectCongress(96);
+  if (!state.data || state.data.congress !== 96) return;
+  state.walkSteps = steps;
+  const candidates = state.data.nodes.filter(n => n.party_code === preferredParty);
+  const list = candidates.length ? candidates : state.data.nodes;
+  const sorted = [...list].sort((a, b) => a.x - b.x);
+  const pick = sorted[Math.floor(sorted.length / 2)];
+  simulateBillWalk(pick.id, { animate: true });
+  $("#explorer").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+/* ---------- Data Loading & Timeline ---------- */
+
 async function loadCongress(summary) {
   const generation = state.generation, key = `${generation}:${summary.congress}`;
   if (state.cache.has(key)) return state.cache.get(key);
@@ -82,8 +495,6 @@ async function loadCongress(summary) {
 function setFixedAxes(index) {
   const source = index.axis_bounds;
   const valid = (a) => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite) && a[0] < a[1];
-  // Unit-normalized eigenvector coordinates and normalized betweenness are
-  // bounded by one. The fallback keeps old snapshots usable without rescaling.
   state.axes = {
     x: valid(source?.x) ? [...source.x] : [-1, 1],
     y: valid(source?.y) ? [...source.y] : [-1, 1],
@@ -150,8 +561,16 @@ function stepCongress(direction) {
 }
 function renderSnapshot() {
   const latest = state.index.congresses.at(-1);
-  $("#snapshot-status").textContent = `Snapshot refreshed ${dateLabel(state.index.generated_at)}`;
-  $("#history-range").textContent = `${state.index.congresses[0].start_year} — ${latest.end_year} / ${state.index.congresses.length} CONGRESSES`;
+  $("#snapshot-status").textContent = `Updated ${dateLabel(state.index.generated_at)}`;
+  $("#history-range").textContent = `${state.index.congresses[0].start_year}–${latest.end_year} · ${state.index.congresses.length} CONGRESSES`;
+}
+function partyBreakdownText(data) {
+  const counts = new Map();
+  for (const node of data.nodes) {
+    const label = node.party_code === 100 ? "D" : node.party_code === 200 ? "R" : node.party_code === 328 ? "I" : node.party;
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([label, count]) => `${count} ${label}`).join(" · ");
 }
 async function selectCongress(congress, updateURL = true) {
   const summary = state.index.congresses.find((d) => Number(d.congress) === Number(congress));
@@ -163,6 +582,8 @@ async function selectCongress(congress, updateURL = true) {
   try {
     const data = await loadCongress(summary);
     if (request !== state.request) return;
+    stopWalkTimer();
+    state.walk = null;
     state.data = data;
     state.previousData = null;
     state.previousStatus = data.alignment?.status === "aligned" ? "loading" : "none";
@@ -183,9 +604,15 @@ async function selectCongress(congress, updateURL = true) {
     renderAlignmentInfo();
     renderComparison();
     renderOutliers();
-    $("#congress-current").textContent = `${ordinal(data.congress)} Congress · ${period(data)}`;
+    $("#congress-current").textContent = `${ordinal(data.congress)} Senate · ${period(data)}`;
+    $("#congress-meta").textContent = `${partyBreakdownText(data)} · ${number(data.rollcalls)} roll calls · through ${dateLabel(data.last_vote_date)}`;
+    const latestSummary = state.index.congresses.at(-1);
+    const compareTarget = data.congress === 96 && latestSummary && latestSummary.congress !== 96
+      ? `${ordinal(latestSummary.congress)} (${period(latestSummary)})`
+      : "96th (1979–81)";
+    $("#compare-button").innerHTML = `Compare with ${compareTarget} <span aria-hidden="true">↗</span>`;
     const included = number(data.members || data.nodes.length);
-    $("#data-notes").textContent = `${ordinal(data.congress)} Congress · ${period(data)} · ${included} analyzed members across the term, including replacements. Roll calls through ${dateLabel(data.last_vote_date)}. Exclusions and exact coverage are documented in provenance.`;
+    $("#data-notes").textContent = `${ordinal(data.congress)} Congress (${period(data)}): ${included} analyzed senators (including replacements) across ${number(data.rollcalls)} roll calls through ${dateLabel(data.last_vote_date)}.`;
     $("#plot-range").textContent = `${number(data.rollcalls)} ROLL CALLS · ${period(data)}`;
     loadPreviousCongress(data, request);
   } catch (error) {
@@ -194,8 +621,6 @@ async function selectCongress(congress, updateURL = true) {
     $("#load-error").hidden = false;
     if (state.data) {
       syncTimeline(state.data);
-      // A failed navigation invalidates the retained chart's earlier request.
-      // Rejoin its pending predecessor load so selected-member tracking recovers.
       if (state.previousStatus === "loading") loadPreviousCongress(state.data, request);
     }
   } finally {
@@ -222,14 +647,24 @@ async function loadPreviousCongress(current, request) {
   renderMemberTrail();
 }
 function selectMember(node) {
+  if (state.walk && String(state.walk.startId) !== String(node.id)) {
+    stopWalkTimer();
+    state.walk = null;
+  }
   state.selected = node.id;
   state.selectedName = prettyName(node.name);
   renderDetail();
   highlightPoints();
+  renderWalkOverlay();
 }
 function clearSelection() {
-  state.selected = null; state.selectedName = "";
-  renderDetail(); highlightPoints();
+  stopWalkTimer();
+  state.walk = null;
+  state.selected = null;
+  state.selectedName = "";
+  renderDetail();
+  highlightPoints();
+  renderWalkOverlay();
 }
 function appendClearSelection(panel) {
   const clear = html("button", "inline-button clear-selection", "Clear selection");
@@ -267,11 +702,16 @@ function renderAlignmentInfo() {
 }
 function renderStats() {
   const d = state.data;
+  const walkProb = exactChamberCrossProb(d, DEFAULT_WALK_STEPS);
+  const bench96 = benchmark96CrossProb(DEFAULT_WALK_STEPS);
+  const walkNote = d.congress === 96 || bench96 === null
+    ? "10-step Markov reach on ties ≥ 0.5"
+    : `vs. ${percent(bench96)} in 96th (1979–81) · ties ≥ 0.5`;
   const specs = [
-    ["SPECTRAL CONNECTIVITY", format(d.fiedler_value), "λ₂", "Lower values indicate weaker connectivity"],
-    ["SWEEP CONDUCTANCE", format(d.sweep_conductance), "", "A spectral estimate of a low-conductance cut"],
-    ["MEAN BROKERAGE", format(d.mean_betweenness, 4), "", "Betweenness on the thresholded graph"],
-    ["MEMBERS ANALYZED", number(d.members || d.nodes.length), "", `${number(d.rollcalls)} roll calls in the voting matrix`],
+    ["SPECTRAL CONNECTIVITY", format(d.fiedler_value), "λ₂", "2nd Laplacian eigenvalue; lower means tighter divide"],
+    ["SWEEP CONDUCTANCE", format(d.sweep_conductance), "", "Share of tie weight crossing the main cut"],
+    ["CROSS-AISLE REACH", percent(walkProb), "10 steps", walkNote],
+    ["MEAN BROKERAGE", format(d.mean_betweenness, 4), "", `${number(d.members || d.nodes.length)} senators · ties ≥ 0.5`],
   ];
   $("#stats").replaceChildren(...specs.map(([label, value, suffix, note]) => {
     const card = html("div", "stat");
@@ -299,6 +739,12 @@ function coordinates(data, view) {
   return data.nodes.map(node => ({ node,
     x: view === "aligned" ? node.aligned_x : node.x,
     y: view === "brokerage" ? node.betweenness : view === "aligned" ? node.aligned_y : node.y }));
+}
+function nodeCoords(node, view = state.view) {
+  return {
+    x: view === "aligned" ? node.aligned_x : node.x,
+    y: view === "brokerage" ? node.betweenness : view === "aligned" ? node.aligned_y : node.y,
+  };
 }
 function boundsFor(view) {
   return [view === "aligned" ? state.axes.aligned_x : state.axes.x,
@@ -331,12 +777,12 @@ function repaintScatter() {
   const svg = $("#main-chart svg");
   if (!svg || !state.data) return;
   const hadFocus = svg.contains(document.activeElement);
-  // Keep the SVG root during a gesture so pointer capture and focus survive.
   const fresh = buildScatter(state.data, { interactive: false });
   svg.replaceChildren(...fresh.childNodes);
   for (const [key, value] of Object.entries(fresh.dataset)) svg.dataset[key] = value;
   if (hadFocus) svg.focus({ preventScroll: true });
   highlightPoints();
+  renderWalkOverlay();
   renderZoomControls();
 }
 function zoomBy(factor, anchor = { x: .5, y: .5 }) {
@@ -472,6 +918,68 @@ function buildScatter(data, { compact = false, view = state.view, sharedBounds =
   if (!compact && interactive) bindScatterNavigation(svg);
   return svg;
 }
+
+function renderWalkOverlay() {
+  const svg = $("#main-chart svg");
+  if (!svg) return;
+  svg.querySelector("#walk-overlay")?.remove();
+  const points = svg.querySelectorAll(".point");
+  const walk = state.walk;
+  if (!walk || !state.data || walk.congress !== state.data.congress) {
+    points.forEach(p => { p.classList.remove("walk-dim", "walk-visited"); });
+    return;
+  }
+  const shown = Math.min(walk.shownStep, walk.steps);
+  const visitedIds = new Set(walk.pathNodes.slice(0, shown + 1).map(n => String(n.id)));
+  points.forEach(p => {
+    const visited = visitedIds.has(p.dataset.id);
+    p.classList.toggle("walk-dim", !visited);
+    p.classList.toggle("walk-visited", visited);
+  });
+
+  const d = svg.dataset;
+  const sx = value => Number(d.plotLeft) + (value - Number(d.xMin)) / (Number(d.xMax) - Number(d.xMin)) * (Number(d.plotRight) - Number(d.plotLeft));
+  const sy = value => Number(d.plotBottom) - (value - Number(d.yMin)) / (Number(d.yMax) - Number(d.yMin)) * (Number(d.plotBottom) - Number(d.plotTop));
+  const plot = svg.querySelector(".plot-content");
+  const layer = el("g", { id: "walk-overlay", "pointer-events": "none", "data-steps": walk.steps, "data-shown": shown });
+
+  for (let i = 0; i < shown; i++) {
+    const a = nodeCoords(walk.pathNodes[i]), b = nodeCoords(walk.pathNodes[i + 1]);
+    const x1 = sx(a.x), y1 = sy(a.y), x2 = sx(b.x), y2 = sy(b.y);
+    const isCross = walk.crossFlags[i] !== walk.crossFlags[i + 1];
+    // Slight quadratic curve so back-and-forth hops stay legible.
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+    const bend = Math.min(22, len * 0.14) * (i % 2 === 0 ? 1 : -1);
+    const cx = mx - (dy / len) * bend, cy = my + (dx / len) * bend;
+    layer.append(el("path", {
+      d: `M${x1.toFixed(1)},${y1.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`,
+      class: `walk-segment${isCross ? " cross-aisle" : ""}`,
+    }));
+  }
+
+  const startPos = nodeCoords(walk.pathNodes[0]);
+  layer.append(el("circle", { cx: sx(startPos.x), cy: sy(startPos.y), r: 8.5, class: "walk-start-ring" }));
+
+  if (walk.firstCrossStep !== null && shown >= walk.firstCrossStep) {
+    const crossNode = walk.pathNodes[walk.firstCrossStep];
+    const cp = nodeCoords(crossNode);
+    const cx = sx(cp.x), cy = sy(cp.y);
+    layer.append(el("circle", { cx, cy, r: 9.5, class: "walk-cross-halo" }));
+    const lblY = cy + 19 > Number(d.plotBottom) - 4 ? cy - 13 : cy + 19;
+    const lbl = el("text", { x: cx, y: lblY, "text-anchor": "middle", class: "walk-step-label" }, `Step ${walk.firstCrossStep}: ${shortSurname(crossNode.name)} (${partyShort(crossNode)})`);
+    if (cx < Number(d.plotLeft) + 75) { lbl.setAttribute("x", cx + 10); lbl.setAttribute("text-anchor", "start"); }
+    else if (cx > Number(d.plotRight) - 75) { lbl.setAttribute("x", cx - 10); lbl.setAttribute("text-anchor", "end"); }
+    layer.append(lbl);
+  }
+
+  const curNode = walk.pathNodes[shown];
+  const curPos = nodeCoords(curNode);
+  layer.append(el("circle", { cx: sx(curPos.x), cy: sy(curPos.y), r: 5.5, class: "walk-token" }));
+
+  plot.insertBefore(layer, plot.querySelector(".point"));
+}
+
 function highlightPoints() {
   $("#main-chart").querySelectorAll(".point").forEach((point) => point.classList.toggle("selected", point.dataset.id === String(state.selected)));
   const svg = $("#main-chart svg"), selected = $("#main-chart .point.selected");
@@ -484,6 +992,8 @@ function highlightPoints() {
     svg.querySelector(".plot-content").append(label);
   }
   $("#outlier-list").querySelectorAll(".outlier-button").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.id === String(state.selected))));
+  const nudge = $("#walk-nudge-button");
+  if (nudge) nudge.hidden = state.selected !== null;
   renderMemberTrail();
 }
 function renderMemberTrail() {
@@ -505,10 +1015,10 @@ function renderMemberTrail() {
 function renderChart() {
   if (!state.data) return;
   const config = {
-    spectral: ["SPECTRAL GEOMETRY", "Two dimensions of division", "Each point is a senator. Nearby positions reflect similar patterns in the weighted voting network.", ""],
-    aligned: ["ALIGNED SPECTRAL EMBEDDING", "Following the same senators", "Shared senators align each Congress with the previous one. Select a senator, then move the timeline to follow their position.", ""],
-    network: ["WEIGHTED VOTING NETWORK", "The ties between votes", "Lines connect senators whose transformed voting correlation meets the display threshold. Positions use the same spectral embedding as the geometry view.", "This slider changes the visible ties only. Spectral metrics use the full weighted graph; brokerage uses a separate 0.5 edge threshold."],
-    brokerage: ["STRUCTURAL BROKERAGE", "Who lies on the paths?", "Height shows weighted shortest-path betweenness on a graph retaining ties of at least 0.5. Higher values identify more frequent intermediaries in this model.", "Short service can produce misleadingly high brokerage: missing and nonservice votes are coded zero. Check each member’s record coverage before interpreting a high score."],
+    spectral: ["SPECTRAL GEOMETRY", "Laplacian embedding", "Each point is a senator positioned by the normalized Laplacian’s first two non-trivial eigenvectors (v₂, v₃). Party colors are applied after computation.", ""],
+    aligned: ["SHARED-SENATOR ALIGNMENT", "Tracking senators across terms", "Rigid Procrustes alignment links each Congress to the previous one using continuing senators. Select a senator and move the timeline to trace relative movement.", ""],
+    network: ["WEIGHTED VOTING NETWORK", "Strong voting ties", "Lines connect senator pairs whose transformed voting correlation meets the display threshold. Positions match the raw Geometry view.", "This slider filters displayed ties only. Spectral metrics use the full graph; brokerage and random walks use ties ≥ 0.5."],
+    brokerage: ["SHORTEST-PATH BROKERAGE", "Who lies on the shortest paths?", "Height shows weighted shortest-path betweenness on ties ≥ 0.5. Higher scores identify structural bridges between voting blocs.", "Short service can inflate brokerage because missing votes are encoded as zero. Check each senator’s record coverage before interpreting high scores."],
   }[state.view];
   $("#plot-eyebrow").textContent = config[0];
   $("#plot-title").textContent = config[1];
@@ -523,14 +1033,13 @@ function renderChart() {
   renderDetail();
   renderSearch();
   highlightPoints();
+  renderWalkOverlay();
 }
 function renderOutliers() {
   const data = state.data, inspector = $("#outlier-inspector");
   inspector.hidden = data.congress !== 119;
   $("#outlier-list").replaceChildren();
   if (inspector.hidden) return;
-  // Curated inspection shortcuts for the audited 119th snapshot, not exclusions
-  // or a ranking algorithm. Look up counts in the current data, never hardcode them.
   const identifiers = [42508, 42507, 21355, 41104, 49703, 40300];
   identifiers.forEach(id => {
     const node = data.nodes.find(item => item.id === id);
@@ -540,6 +1049,8 @@ function renderOutliers() {
     button.setAttribute("aria-pressed", String(String(state.selected) === String(id)));
     button.append(html("strong", "", prettyName(node.name)), html("span", "", `${node.state} · ${number(node.votes_cast)} / ${number(data.rollcalls)} encoded votes`));
     button.addEventListener("click", () => {
+      stopWalkTimer();
+      state.walk = null;
       state.selected = id;
       state.selectedName = prettyName(node.name);
       state.query = "";
@@ -572,6 +1083,200 @@ function renderSearch() {
   });
   if (results.length > 12) container.append(html("p", "", `${results.length} matches. Refine the search to see more names.`));
 }
+
+function buildWalkComparisonBars(chamberProb, bench96Prob, congressNumber) {
+  const wrap = html("div", "walk-compare-bars");
+  const addBar = (label, value, extraClass = "") => {
+    const row = html("div", "walk-bar-row");
+    const track = html("div", "walk-bar-track");
+    const fill = html("div", `walk-bar-fill${extraClass ? ` ${extraClass}` : ""}`);
+    const pct = Math.max(0, Math.min(100, (value || 0) * 100));
+    fill.style.width = pct === 0 ? "0%" : `${Math.max(2, pct)}%`;
+    track.append(fill);
+    row.append(html("span", "", label), track, html("span", "", percent(value)));
+    wrap.append(row);
+  };
+  addBar(`${ordinal(congressNumber)} avg`, chamberProb, chamberProb === 0 ? "zero" : "");
+  if (congressNumber !== 96 && bench96Prob !== null) {
+    addBar("96th (79–81)", bench96Prob, "benchmark");
+  }
+  return wrap;
+}
+
+function appendWalkSimulator(panel, node) {
+  const section = html("div", "walk-section");
+  section.id = "walk-simulator";
+  const header = html("div", "walk-header");
+  header.append(html("span", "detail-label", "BILL RANDOM WALK · P = D⁻¹W"));
+  section.append(header);
+
+  const stepsRow = html("div", "walk-steps-row");
+  stepsRow.append(html("span", "walk-steps-label", "Steps"));
+  const presets = html("div", "walk-step-presets");
+  presets.setAttribute("role", "group");
+  presets.setAttribute("aria-label", "Random walk step presets");
+  WALK_STEP_PRESETS.forEach(count => {
+    const btn = html("button", "", String(count));
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(state.walkSteps === count));
+    btn.addEventListener("click", () => {
+      state.walkSteps = count;
+      if (state.walk && String(state.walk.startId) === String(node.id)) simulateBillWalk(node.id, { animate: true });
+      else renderDetail();
+    });
+    presets.append(btn);
+  });
+  const input = html("input", "walk-steps-input");
+  input.id = "walk-steps-input";
+  input.type = "number";
+  input.min = "1";
+  input.max = "50";
+  input.value = String(state.walkSteps);
+  input.setAttribute("aria-label", "Number of random walk steps");
+  input.addEventListener("change", () => {
+    const next = Math.max(1, Math.min(50, Math.round(Number(input.value) || DEFAULT_WALK_STEPS)));
+    state.walkSteps = next;
+    input.value = String(next);
+    if (state.walk && String(state.walk.startId) === String(node.id)) simulateBillWalk(node.id, { animate: true });
+    else renderDetail();
+  });
+  stepsRow.append(presets, input);
+  section.append(stepsRow);
+
+  const activeWalk = state.walk && state.walk.congress === state.data.congress && String(state.walk.startId) === String(node.id) ? state.walk : null;
+  const actions = html("div", "walk-actions");
+  const runBtn = html("button", "walk-primary-button", activeWalk ? "Simulate again" : "Simulate bill walk");
+  runBtn.id = "simulate-walk-button";
+  runBtn.type = "button";
+  runBtn.addEventListener("click", () => simulateBillWalk(node.id, { animate: true }));
+  actions.append(runBtn);
+  if (activeWalk) {
+    const clearBtn = html("button", "walk-secondary-button", "Clear");
+    clearBtn.id = "clear-walk-button";
+    clearBtn.type = "button";
+    clearBtn.addEventListener("click", () => clearWalk());
+    actions.append(clearBtn);
+  }
+  section.append(actions);
+
+  const { prob: senatorProb, expectedSteps, label: targetLabel } = exactSenatorCrossProb(state.data, node.id, state.walkSteps);
+  const chamberProb = exactChamberCrossProb(state.data, state.walkSteps);
+  const bench96Prob = benchmark96CrossProb(state.walkSteps);
+
+  const baseline = html("div", "walk-baseline");
+  const topRow = html("div", "walk-baseline-row");
+  topRow.append(
+    html("span", "", `Exact ${state.walkSteps}-step reach to ${targetLabel}`),
+    html("strong", "", percent(senatorProb)),
+  );
+  const hitRow = html("div", "walk-baseline-row walk-hitting-row");
+  hitRow.append(
+    html("span", "", "Expected steps to cross"),
+    html("strong", "", formatExpectedSteps(expectedSteps)),
+  );
+  baseline.append(topRow, hitRow, buildWalkComparisonBars(chamberProb, bench96Prob, state.data.congress));
+  section.append(baseline);
+
+  if (activeWalk) {
+    const report = html("div", "walk-result");
+    report.id = "walk-report";
+    const crossed = activeWalk.firstCrossStep !== null;
+    const badge = html(
+      "div",
+      `walk-outcome ${crossed ? "crossed" : "trapped"}`,
+      crossed
+        ? `Crossed to ${activeWalk.targetLabel} at step ${activeWalk.firstCrossStep}`
+        : activeWalk.exactProb === 0
+          ? `Trapped · 0% reach to ${activeWalk.targetLabel}`
+          : `Stayed in bloc · 0 crossings in ${activeWalk.steps} steps`,
+    );
+    report.append(badge);
+
+    const mini = html("div", "walk-stats-mini");
+    const endNode = activeWalk.pathNodes[activeWalk.pathNodes.length - 1];
+    [
+      ["EXPECTED TO CROSS", formatExpectedSteps(activeWalk.expectedSteps)],
+      ["SENATORS REACHED", `${activeWalk.uniqueCount} unique`],
+      ["FINAL STOP", `${shortSurname(endNode.name)} (${partyShort(endNode)})`],
+      ["THIS DRAW", crossed ? `Crossed (step ${activeWalk.firstCrossStep})` : "0 crossings"],
+    ].forEach(([lbl, val]) => {
+      const box = html("div");
+      box.append(html("span", "", lbl), html("strong", "", val));
+      mini.append(box);
+    });
+    report.append(mini);
+
+    if (activeWalk.exactProb === 0) {
+      report.append(html("p", "walk-note",
+        `No positive-correlation ties (r ≥ 0) bridge ${prettyName(node.name)}’s bloc to ${activeWalk.targetLabel} in the ${ordinal(state.data.congress)} Senate, so any random walk on this network remains inside its starting cluster.`));
+    }
+
+    const trail = html("div", "walk-trail-list");
+    trail.setAttribute("aria-label", "Simulated bill path");
+    activeWalk.pathNodes.forEach((stepNode, idx) => {
+      if (idx > 0) trail.append(html("span", "walk-hop-arrow", "→"));
+      const isCrossStep = idx > 0 && activeWalk.crossFlags[idx] !== activeWalk.crossFlags[idx - 1];
+      const hop = html("span", `walk-hop${isCrossStep ? " is-cross" : ""}`, `${idx}. ${shortSurname(stepNode.name)} (${partyShort(stepNode)})`);
+      hop.title = `Step ${idx}: ${prettyName(stepNode.name)} (${stepNode.party}, ${stepNode.state})`;
+      trail.append(hop);
+    });
+    report.append(trail);
+
+    if (state.data.congress !== 96 && chamberProb < 0.65 && state.index?.congresses?.some(d => d.congress === 96)) {
+      const contrast = html("button", "walk-contrast-button", "Compare a walk in the 96th Senate (1979–81) →");
+      contrast.id = "walk-compare-96";
+      contrast.type = "button";
+      contrast.addEventListener("click", compareWalkIn96th);
+      report.append(contrast);
+    }
+    section.append(report);
+  } else if (senatorProb === 0 && state.data.congress !== 96 && state.index?.congresses?.some(d => d.congress === 96)) {
+    const contrast = html("button", "walk-contrast-button", "Try a walk in the 96th Senate (1979–81) →");
+    contrast.type = "button";
+    contrast.addEventListener("click", compareWalkIn96th);
+    section.append(contrast);
+  }
+
+  panel.append(section);
+}
+
+function appendUnselectedNudge(panel) {
+  panel.append(
+    html("span", "detail-label", "EXPLORE A POINT"),
+    html("p", "", "Click a senator on the chart or search by name to inspect their record and follow them across Congresses."),
+  );
+  const box = html("div", "walk-nudge-box");
+  box.id = "walk-nudge-box";
+  const chamberProb = exactChamberCrossProb(state.data, state.walkSteps);
+  const bench96Prob = benchmark96CrossProb(state.walkSteps);
+  const blurb = state.data.congress === 96 || bench96Prob === null
+    ? `Simulate a ${state.walkSteps}-step random walk (P = D⁻¹W) of a bill across voting ties. Chamber cross-aisle reach: ${percent(chamberProb)}.`
+    : `In the ${ordinal(state.data.congress)} Senate, a ${state.walkSteps}-step bill walk has a ${percent(chamberProb)} chance of crossing party lines — vs. ${percent(bench96Prob)} in 1979–81.`;
+  const btn = html("button", "walk-primary-button", "Simulate a bill walk");
+  btn.id = "nudge-simulate-button";
+  btn.type = "button";
+  btn.addEventListener("click", launchRandomSenatorWalk);
+  box.append(html("span", "detail-label", "BILL RANDOM WALK"), html("p", "", blurb), btn);
+
+  const picks = representativeSponsors(state.data);
+  if (picks.length) {
+    box.append(html("span", "walk-picks-caption", "Or start from a median / bridge senator:"));
+    const chips = html("div", "walk-quick-picks");
+    picks.forEach(sponsor => {
+      const chip = html("button", "walk-pick-chip");
+      chip.type = "button";
+      const dot = html("span", "walk-pick-dot");
+      dot.style.backgroundColor = partyColor(sponsor);
+      chip.append(dot, document.createTextNode(`${shortSurname(sponsor.name)} (${partyShort(sponsor)})`));
+      chip.title = `Select ${prettyName(sponsor.name)} and run a live random walk`;
+      chip.addEventListener("click", () => simulateBillWalk(sponsor.id, { animate: true }));
+      chips.append(chip);
+    });
+    box.append(chips);
+  }
+  panel.append(box);
+}
+
 function renderDetail() {
   const panel = $("#senator-detail");
   panel.replaceChildren();
@@ -581,9 +1286,11 @@ function renderDetail() {
       const excluded = state.data.provenance?.excluded_members?.find(n => String(n.id) === String(state.selected));
       panel.append(html("span", "detail-label", "TRACKED SENATOR"), html("h4", "", state.selectedName),
         html("p", "", `Not included in the ${ordinal(state.data.congress)} Congress analysis.${excluded ? ` ${excluded.reason}.` : ""}`));
-      panel.append(html("p", "", "Keep moving the timeline to follow their eligible records."));
+      panel.append(html("p", "", "Move the timeline to follow their eligible records."));
       appendClearSelection(panel);
-    } else panel.append(html("span", "detail-label", "EXPLORE A POINT"), html("p", "", "Select a dot or search by name, then move the timeline to follow that senator."));
+    } else {
+      appendUnselectedNudge(panel);
+    }
     return;
   }
   panel.append(html("span", "detail-label", "SELECTED SENATOR"), html("h4", "", prettyName(node.name)), html("p", "", `${node.party} · ${node.state}`));
@@ -608,35 +1315,45 @@ function renderDetail() {
   } else if (state.aligned && state.previousStatus === "loading") panel.append(html("p", "", "Loading the previous Congress’s position…"));
   else if (state.aligned && state.previousStatus === "unavailable") panel.append(html("p", "", "Previous Congress unavailable; movement is not shown."));
   if (coverage < 0.1) panel.append(html("p", "coverage-warning", "Low record coverage. Zero-coded nonservice or missing votes can inflate apparent brokerage. This fraction is not a service-adjusted attendance rate."));
+  appendWalkSimulator(panel, node);
   appendClearSelection(panel);
 }
+
+/* ---------- Historical Chart, Comparison, Provenance ---------- */
+
 function renderHistory() {
   if (!state.index || !state.data) return;
   const metric = $("#history-metric").value, info = metricInfo[metric];
+  const isPercent = Boolean(info[3]);
   $("#history-chart-title").textContent = info[0];
   $("#history-description").textContent = info[1];
   const items = state.index.congresses.filter((d) => typeof d[metric] === "number" && Number.isFinite(d[metric]));
   if (!items.length) { $("#history-chart").replaceChildren(html("p", "", "No values are available for this measure.")); return; }
   const mobile = window.innerWidth < 760;
-  const width = mobile ? 400 : 1200, height = mobile ? 250 : 230;
-  const margin = { l: 48, r: 20, t: 22, b: 38 };
+  const width = mobile ? 400 : 1200, height = mobile ? 250 : 238;
+  const margin = { l: 48, r: 20, t: 28, b: 38 };
   const start = Math.min(...items.map((d) => d.start_year)), end = Math.max(...items.map((d) => d.start_year));
-  const max = Math.max(...items.map((d) => d[metric]), 0.001) * 1.12;
+  const max = isPercent ? 1.0 : Math.max(...items.map((d) => d[metric]), 0.001) * 1.12;
   const sx = (x) => margin.l + (x - start) / Math.max(end - start, 1) * (width - margin.l - margin.r);
   const sy = (y) => height - margin.b - y / max * (height - margin.t - margin.b);
   const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": `${info[2]} across ${items.length} Congresses. Each point selects a Congress.` });
-  for (let i = 0; i <= 3; i++) {
-    const value = i * max / 3;
+  const tickCount = isPercent ? 4 : 3;
+  for (let i = 0; i <= tickCount; i++) {
+    const value = i * max / tickCount;
     svg.append(el("line", { x1: margin.l, x2: width - margin.r, y1: sy(value), y2: sy(value), class: "chart-grid" }));
-    svg.append(el("text", { x: margin.l - 10, y: sy(value) + 4, "text-anchor": "end", class: "chart-tick" }, format(value, max < 0.1 ? 3 : 2)));
+    const label = isPercent ? `${Math.round(value * 100)}%` : format(value, max < 0.1 ? 3 : 2);
+    svg.append(el("text", { x: margin.l - 10, y: sy(value) + 4, "text-anchor": "end", class: "chart-tick" }, label));
   }
   const years = [...new Set([start, ...[1800, 1850, 1900, 1950, 2000].filter((y) => y > start + 15 && y < end - 15), end])];
   years.forEach((year) => svg.append(el("text", { x: sx(year), y: height - 12, class: "chart-tick", "text-anchor": "middle" }, year)));
   if (start < 1861 && end > 1861 && !mobile) {
     svg.append(el("line", { x1: sx(1861), x2: sx(1861), y1: margin.t, y2: height - margin.b, stroke: "#d5bca8", "stroke-dasharray": "3 4" }));
-    svg.append(el("text", { x: sx(1861) + 7, y: margin.t + 5, class: "chart-tick" }, "1861 · Civil War"));
+    svg.append(el("text", { x: sx(1861), y: margin.t - 8, "text-anchor": "middle", class: "chart-tick" }, "1861 · Civil War"));
   }
-  // Gaps in coverage remain visible; do not imply a complete series.
+  if (start < 1995 && end > 1995 && !mobile) {
+    svg.append(el("line", { x1: sx(1995), x2: sx(1995), y1: margin.t, y2: height - margin.b, stroke: "#d5bca8", "stroke-dasharray": "3 4" }));
+    svg.append(el("text", { x: sx(1995), y: margin.t - 8, "text-anchor": "middle", class: "chart-tick" }, "1995 · 104th"));
+  }
   let segment = [];
   const segments = [];
   items.forEach((item, index) => {
@@ -651,8 +1368,9 @@ function renderHistory() {
   items.forEach((d) => {
     const active = d.congress === state.data.congress;
     if (active) svg.append(el("line", { x1: sx(d.start_year), x2: sx(d.start_year), y1: margin.t, y2: height - margin.b, stroke: "#ba7547", "stroke-dasharray": "2 4", opacity: 0.5 }));
-    const circle = el("circle", { cx: sx(d.start_year), cy: sy(d[metric]), r: active ? 5.5 : 3, fill: active ? "#bb7547" : "#698972", class: "history-dot", tabindex: 0, role: "button", "aria-label": `${ordinal(d.congress)} Congress, ${period(d)}: ${format(d[metric], 4)}. Select to explore.` });
-    circle.append(el("title", {}, `${ordinal(d.congress)} · ${period(d)}\n${info[2]}: ${format(d[metric], 4)}`));
+    const formatted = isPercent ? percent(d[metric]) : format(d[metric], 4);
+    const circle = el("circle", { cx: sx(d.start_year), cy: sy(d[metric]), r: active ? 5.5 : 3, fill: active ? "#bb7547" : "#698972", class: "history-dot", tabindex: 0, role: "button", "aria-label": `${ordinal(d.congress)} Congress, ${period(d)}: ${formatted}. Select to explore.` });
+    circle.append(el("title", {}, `${ordinal(d.congress)} · ${period(d)}\n${info[2]}: ${formatted}`));
     const activate = () => { selectCongress(d.congress); };
     circle.addEventListener("click", activate);
     circle.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); } });
@@ -665,20 +1383,25 @@ async function renderComparison() {
   panel.hidden = !state.compare;
   if (!state.compare || !state.data) return;
   const current = state.data, view = state.view, aligned = state.aligned;
-  const baseline = state.index.congresses.find((d) => d.congress === 96);
-  if (!baseline) { panel.replaceChildren(html("p", "", "The 96th Congress snapshot is not available. Refresh Congress 96 to enable this comparison.")); return; }
+  const latest = state.index.congresses.at(-1);
+  const partnerSummary = current.congress === 96 && latest && latest.congress !== 96
+    ? latest
+    : state.index.congresses.find((d) => d.congress === 96);
+  if (!partnerSummary) { panel.replaceChildren(html("p", "", "The 96th Congress snapshot is not available. Refresh Congress 96 to enable this comparison.")); return; }
   try {
-    const prior = await loadCongress(baseline);
+    const partner = await loadCongress(partnerSummary);
     if (!state.compare || state.data !== current || state.view !== view || state.aligned !== aligned) return;
     const sharedBounds = boundsFor(view);
+    const pair = partner.congress < current.congress ? [partner, current] : [current, partner];
     panel.replaceChildren(html("h3", "", aligned ? "Two Senates, aligned spectral geometry" : "Two Senates, raw spectral geometry"));
-    if (aligned && prior.alignment?.segment_id !== current.alignment?.segment_id)
+    if (aligned && partner.alignment?.segment_id !== current.alignment?.segment_id)
       panel.append(html("p", "coverage-warning", "These Congresses belong to different alignment segments; their coordinates are not linked."));
     const grid = html("div", "comparison-grid");
-    [prior, current].forEach((data) => {
+    pair.forEach((data) => {
       const item = html("div"), caption = html("div", "comparison-caption");
+      const crossProb = exactChamberCrossProb(data, DEFAULT_WALK_STEPS);
       caption.append(html("strong", "", `${ordinal(data.congress)} · ${period(data)}`),
-        html("span", "", `Graph λ₂ ${format(data.fiedler_value)}`));
+        html("span", "", `λ₂ ${format(data.fiedler_value)} · Walk reach ${percent(crossProb)}`));
       item.append(caption, buildScatter(data, { compact: true, view, sharedBounds }));
       grid.append(item);
     });
@@ -703,7 +1426,7 @@ function renderProvenance() {
 }
 function downloadCSV() {
   if (!state.index) return;
-  const columns = ["congress", "start_year", "end_year", "members", "rollcalls", "last_vote_date", "fiedler_value", "sweep_conductance", "mean_betweenness", "max_betweenness", "gini_betweenness"];
+  const columns = ["congress", "start_year", "end_year", "members", "rollcalls", "last_vote_date", "fiedler_value", "sweep_conductance", "cross_aisle_walk_prob", "mean_betweenness", "max_betweenness", "gini_betweenness"];
   const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const text = [columns.join(","), ...state.index.congresses.map((d) => columns.map((key) => escape(d[key])).join(","))].join("\r\n");
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
@@ -737,6 +1460,7 @@ async function init() {
     $("#workspace").setAttribute("aria-busy", "false");
   }
 }
+
 $("#congress-slider").addEventListener("input", event => {
   const summary = state.index?.congresses[Number(event.target.value)];
   if (summary) selectCongress(summary.congress);
@@ -746,6 +1470,7 @@ $("#congress-next").addEventListener("click", () => stepCongress(1));
 $("#zoom-in").addEventListener("click", () => zoomBy(1.25));
 $("#zoom-out").addEventListener("click", () => zoomBy(1 / 1.25));
 $("#zoom-reset").addEventListener("click", resetZoom);
+$("#walk-nudge-button").addEventListener("click", launchRandomSenatorWalk);
 $("#main-chart").addEventListener("click", event => { if (event.target === event.currentTarget && state.data) clearSelection(); });
 document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => {
   state.view = button.dataset.view;
@@ -763,8 +1488,6 @@ $("#compare-button").addEventListener("click", () => { state.compare = !state.co
 $("#download-csv").addEventListener("click", downloadCSV);
 let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { renderChart(); renderHistory(); renderComparison(); }, 150); });
-// Poll the generated manifest; downloading Voteview and computing metrics belongs
-// to the Python pipeline. Hidden tabs make no periodic network requests.
 setInterval(async () => {
   if (document.hidden || !state.index) return;
   try {
@@ -772,7 +1495,7 @@ setInterval(async () => {
     if (next.schema_version !== 1 || !Array.isArray(next.congresses) || !next.congresses.length || next.generated_at === state.index.generated_at) return;
     const selected = state.target || state.data?.congress;
     next.congresses.sort((a, b) => a.congress - b.congress);
-    state.index = next; state.generation++; state.cache.clear();
+    state.index = next; state.generation++; state.cache.clear(); state.bench96 = null;
     setFixedAxes(next); fillTimeline(); renderSnapshot();
     await selectCongress(next.congresses.some((d) => d.congress === selected) ? selected : next.congresses.at(-1).congress, false);
     toast("A refreshed research snapshot is now available.");

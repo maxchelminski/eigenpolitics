@@ -21,6 +21,7 @@ from scipy.sparse.csgraph import connected_components, laplacian
 from . import METHODOLOGY_VERSION
 
 EDGE_THRESHOLD = 0.5
+RANDOM_WALK_STEPS = 10
 DISTANCE_EPSILON = 1e-6
 MIN_USABLE_VOTES = 20
 MIN_PARTICIPATION_RATE = 0.10
@@ -88,6 +89,59 @@ def centrality_graph(adjacency: np.ndarray, threshold: float = EDGE_THRESHOLD) -
         if weight >= threshold:
             graph.add_edge(int(i), int(j), weight=weight, distance=max(1.0 - weight, DISTANCE_EPSILON))
     return graph
+
+
+def cross_aisle_walk_probability(
+    adjacency: np.ndarray,
+    party_codes: np.ndarray,
+    sweep_partition: list[int],
+    steps: int = RANDOM_WALK_STEPS,
+    threshold: float = EDGE_THRESHOLD,
+) -> float:
+    """Exact mean probability that a k-step random walk (P = D^-1 W) crosses the aisle.
+
+    Uses the retained similarity graph (W_ij >= threshold, zero diagonal) so the
+    random-walk Laplacian L_rw = I - D^-1 W matches the thresholded network view.
+    When both Democrats (100) and Republicans (200) are present, crossing means
+    reaching the opposite major party (and for other members, the opposite side
+    of the Fiedler sweep cut). In earlier party systems, it means crossing the
+    Fiedler sweep cut.
+    """
+    n = len(adjacency)
+    if n < 2 or steps < 1:
+        return 0.0
+    weights = np.where(adjacency >= threshold, adjacency, 0.0).astype(float)
+    np.fill_diagonal(weights, 0.0)
+    degrees = weights.sum(axis=1)
+    transition = np.divide(weights, degrees[:, None], out=np.zeros_like(weights), where=degrees[:, None] > 0)
+    for i in range(n):
+        if degrees[i] <= 0:
+            transition[i, i] = 1.0
+    parties = np.asarray(party_codes, dtype=int)
+    has_dem = bool(np.any(parties == 100))
+    has_rep = bool(np.any(parties == 200))
+    in_sweep = np.zeros(n, dtype=bool)
+    in_sweep[sweep_partition] = True
+    cache: dict[bytes, np.ndarray] = {}
+    probabilities: list[float] = []
+    for i in range(n):
+        if has_dem and has_rep and parties[i] == 100:
+            target = parties == 200
+        elif has_dem and has_rep and parties[i] == 200:
+            target = parties == 100
+        else:
+            target = in_sweep != in_sweep[i]
+        if not np.any(target):
+            continue
+        key = target.tobytes()
+        if key not in cache:
+            absorbing = transition.copy()
+            absorbing[target] = 0.0
+            absorbing[target, target] = 1.0
+            powered = np.linalg.matrix_power(absorbing, steps)
+            cache[key] = powered[:, target].sum(axis=1)
+        probabilities.append(float(np.clip(cache[key][i], 0.0, 1.0)))
+    return float(np.mean(probabilities)) if probabilities else 0.0
 
 
 def sweep_conductance(adjacency: np.ndarray, eigenvector: np.ndarray) -> tuple[float, list[int]]:
@@ -240,6 +294,7 @@ def analyze_congress(votes: pd.DataFrame, members: pd.DataFrame, rollcalls: pd.D
     x = orient_vector(eigenvectors[:, 1], parties)
     y = orient_vector(eigenvectors[:, 2])
     conductance, partition = sweep_conductance(adjacency, x)
+    cross_aisle_prob = cross_aisle_walk_probability(adjacency, parties, partition)
     graph = centrality_graph(adjacency)
     between = nx.betweenness_centrality(graph, normalized=True, weight="distance")
     centrality = np.array([between[i] for i in range(len(matrix))])
@@ -260,6 +315,7 @@ def analyze_congress(votes: pd.DataFrame, members: pd.DataFrame, rollcalls: pd.D
         "members": len(matrix), "rollcalls": matrix.shape[1],
         "last_vote_date": dates.max().date().isoformat(),
         "fiedler_value": float(eigenvalues[1]), "sweep_conductance": conductance,
+        "cross_aisle_walk_prob": cross_aisle_prob,
         "mean_betweenness": float(centrality.mean()), "max_betweenness": float(centrality.max()),
         "gini_betweenness": gini(centrality), "data_file": f"congresses/{congress}.json",
         "eigenvalues": [float(v) for v in eigenvalues],
