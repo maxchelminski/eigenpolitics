@@ -18,31 +18,20 @@
     <span class="edition">U.S. SENATE · 1789–PRESENT</span>
   </header>
   <main>
-    <section class="intro" aria-labelledby="page-title">
-      <div>
-        <p class="eyebrow"><span class="small-line"></span> U.S. SENATE / SPECTRAL GRAPH THEORY</p>
-        <h1 id="page-title">The geometry of<br>a divided <em>Senate.</em></h1>
-      </div>
-      <div class="intro-note">
-        <p>Each Senate is modeled as a weighted network of roll-call voting correlations. Inspect partisan clusters, follow returning senators across terms, and simulate how a bill travels through the chamber.</p>
-        <div class="snapshot"><span class="status-dot"></span><span id="snapshot-status">Loading snapshot…</span></div>
-        <p class="micro">Voteview roll-call records · Congresses 1–119</p>
-      </div>
-    </section>
     <div id="load-error" class="error-message" role="alert" hidden></div>
     <div id="workspace" aria-busy="true">
       <section id="explorer" class="explorer" aria-labelledby="congress-current">
-        <div class="section-top">
+        <div class="section-top explorer-top">
           <div class="section-title">
-            <h2 id="congress-current">Loading Congress…</h2>
+            <h1 id="congress-current">Loading Congress…</h1>
             <span id="congress-meta" class="congress-meta"></span>
           </div>
-          <div class="congress-control"><button id="compare-button" class="text-button" type="button" aria-pressed="false">Compare with 96th (1979–81) <span aria-hidden="true">↗</span></button></div>
+          <div class="snapshot"><span class="status-dot"></span><span id="snapshot-status">Loading snapshot…</span></div>
         </div>
         <div class="stats-grid" id="stats" aria-live="polite"></div>
         <div class="chart-layout">
           <div class="plot-panel">
-            <div class="plot-heading"><div><p class="eyebrow" id="plot-eyebrow">SPECTRAL GEOMETRY</p><h3 id="plot-title">Laplacian embedding</h3></div><div class="view-tabs" role="group" aria-label="Chart view"><button type="button" data-view="spectral" aria-pressed="true">Geometry</button><button type="button" data-view="aligned" aria-pressed="false">Aligned</button><button type="button" data-view="network" aria-pressed="false">Network</button><button type="button" data-view="brokerage" aria-pressed="false">Brokerage</button></div></div>
+            <div class="plot-heading"><div><p class="eyebrow" id="plot-eyebrow">SPECTRAL GEOMETRY</p><h2 id="plot-title">Laplacian embedding</h2></div><div class="view-tabs" role="group" aria-label="Chart view"><button type="button" data-view="spectral" aria-pressed="true">Geometry</button><button type="button" data-view="aligned" aria-pressed="false">Aligned</button><button type="button" data-view="network" aria-pressed="false">Network</button><button type="button" data-view="brokerage" aria-pressed="false">Brokerage</button></div></div>
             <div class="plot-toolbar"><div id="party-legend" class="legend" aria-label="Party legend"></div><label class="search-label" for="senator-search"><span aria-hidden="true">⌕</span><input id="senator-search" type="search" placeholder="Find a senator" autocomplete="off"></label></div>
             <div class="plot-navigation"><div class="zoom-controls" role="group" aria-label="Chart zoom"><button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button><output id="zoom-level" aria-live="polite">100%</output><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-reset" type="button">Reset</button></div><button id="walk-nudge-button" class="walk-nudge-pill" type="button">Simulate a bill walk →</button><p id="plot-navigation-help" class="plot-navigation-help"><span class="scroll-help">Scroll to zoom · </span>Drag to pan · <span class="desktop-clear-help">Click</span><span class="mobile-clear-help">Tap</span> empty space to clear</p></div>
             <div id="alignment-status" class="alignment-status" hidden></div>
@@ -67,7 +56,6 @@
           <div id="congress-years" class="timeline-years" aria-hidden="true"></div>
           <p id="timeline-help" class="timeline-help">Drag, click a tick, or use the arrow keys.</p>
         </div>
-        <div id="comparison-panel" class="comparison-panel" hidden></div>
         <p id="data-notes" class="data-notes"></p>
         <details id="outlier-inspector" class="outlier-inspector" open hidden>
           <summary>119th Congress notable &amp; short records</summary>

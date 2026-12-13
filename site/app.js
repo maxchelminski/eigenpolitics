@@ -19,7 +19,6 @@ const state = {
   threshold: 0.8,
   request: 0,
   target: null,
-  compare: false,
   cache: new Map(),
   pending: new Map(),
   generation: 0,
@@ -561,7 +560,7 @@ function stepCongress(direction) {
 }
 function renderSnapshot() {
   const latest = state.index.congresses.at(-1);
-  $("#snapshot-status").textContent = `Updated ${dateLabel(state.index.generated_at)}`;
+  $("#snapshot-status").textContent = `Voteview data · ${dateLabel(state.index.generated_at)}`;
   $("#history-range").textContent = `${state.index.congresses[0].start_year}–${latest.end_year} · ${state.index.congresses.length} CONGRESSES`;
 }
 function partyBreakdownText(data) {
@@ -602,15 +601,9 @@ async function selectCongress(congress, updateURL = true) {
     renderHistory();
     renderProvenance();
     renderAlignmentInfo();
-    renderComparison();
     renderOutliers();
     $("#congress-current").textContent = `${ordinal(data.congress)} Senate · ${period(data)}`;
     $("#congress-meta").textContent = `${partyBreakdownText(data)} · ${number(data.rollcalls)} roll calls · through ${dateLabel(data.last_vote_date)}`;
-    const latestSummary = state.index.congresses.at(-1);
-    const compareTarget = data.congress === 96 && latestSummary && latestSummary.congress !== 96
-      ? `${ordinal(latestSummary.congress)} (${period(latestSummary)})`
-      : "96th (1979–81)";
-    $("#compare-button").innerHTML = `Compare with ${compareTarget} <span aria-hidden="true">↗</span>`;
     const included = number(data.members || data.nodes.length);
     $("#data-notes").textContent = `${ordinal(data.congress)} Congress (${period(data)}): ${included} analyzed senators (including replacements) across ${number(data.rollcalls)} roll calls through ${dateLabel(data.last_vote_date)}.`;
     $("#plot-range").textContent = `${number(data.rollcalls)} ROLL CALLS · ${period(data)}`;
@@ -861,16 +854,18 @@ function bindScatterNavigation(svg) {
 function matches(node) {
   return !state.query || `${node.name} ${prettyName(node.name)} ${node.state} ${node.party}`.toLowerCase().includes(state.query);
 }
-function buildScatter(data, { compact = false, view = state.view, sharedBounds = null, interactive = true } = {}) {
+function buildScatter(data, { view = state.view, sharedBounds = null, interactive = true } = {}) {
   const mobile = window.innerWidth < 760;
-  const width = compact ? 560 : (mobile ? 400 : 860), height = compact ? 280 : (mobile ? 315 : 355);
-  const margin = { left: compact ? 50 : 58, right: 24, top: 25, bottom: 51 };
+  const hostWidth = $("#main-chart")?.clientWidth || 0;
+  const width = mobile ? 400 : Math.round(Math.max(880, Math.min(1650, hostWidth || 1040)));
+  const height = mobile ? 320 : Math.round(Math.max(430, Math.min(580, width * 0.42)));
+  const margin = { left: mobile ? 56 : 68, right: 28, top: 26, bottom: 56 };
   const points = coordinates(data, view);
-  const [xb, yb] = sharedBounds || (compact ? boundsFor(view) : visibleBounds(view));
+  const [xb, yb] = sharedBounds || visibleBounds(view);
   const sx = (v) => margin.left + (v - xb[0]) / (xb[1] - xb[0]) * (width - margin.left - margin.right);
   const sy = (v) => height - margin.bottom - (v - yb[0]) / (yb[1] - yb[0]) * (height - margin.top - margin.bottom);
   const aligned = view === "aligned";
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", tabindex: compact ? -1 : 0, "aria-label": `${ordinal(data.congress)} Senate ${view} chart. Use Tab to explore senators. Plus and minus zoom, 0 resets, Escape clears selection.`, "data-aligned": aligned, "data-zoom": compact ? 1 : viewportFor(view).k, "data-x-min": xb[0], "data-x-max": xb[1], "data-y-min": yb[0], "data-y-max": yb[1], "data-plot-left": margin.left, "data-plot-right": width - margin.right, "data-plot-top": margin.top, "data-plot-bottom": height - margin.bottom });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", tabindex: 0, "aria-label": `${ordinal(data.congress)} Senate ${view} chart. Use Tab to explore senators. Plus and minus zoom, 0 resets, Escape clears selection.`, "data-aligned": aligned, "data-zoom": viewportFor(view).k, "data-x-min": xb[0], "data-x-max": xb[1], "data-y-min": yb[0], "data-y-max": yb[1], "data-plot-left": margin.left, "data-plot-right": width - margin.right, "data-plot-top": margin.top, "data-plot-bottom": height - margin.bottom });
   svg.append(el("title", {}, `${ordinal(data.congress)} Senate: ${aligned ? "aligned" : "raw"} spectral ${view === "brokerage" ? "coordinate versus betweenness" : "embedding"}`));
   const clipID = `plot-clip-${++chartSequence}`, defs = el("defs"), clip = el("clipPath", { id: clipID });
   const plotRect = { x: margin.left, y: margin.top, width: width - margin.left - margin.right, height: height - margin.top - margin.bottom };
@@ -880,11 +875,11 @@ function buildScatter(data, { compact = false, view = state.view, sharedBounds =
     const x = xb[0] + i * (xb[1] - xb[0]) / 4, y = yb[0] + i * (yb[1] - yb[0]) / 4;
     svg.append(el("line", { x1: sx(x), x2: sx(x), y1: margin.top, y2: height - margin.bottom, class: "chart-grid" }));
     svg.append(el("line", { x1: margin.left, x2: width - margin.right, y1: sy(y), y2: sy(y), class: "chart-grid" }));
-    svg.append(el("text", { x: sx(x), y: height - margin.bottom + 19, "text-anchor": "middle", class: "chart-tick" }, format(x, 2)));
-    svg.append(el("text", { x: margin.left - 10, y: sy(y) + 4, "text-anchor": "end", class: "chart-tick" }, format(y, view === "brokerage" ? 3 : 2)));
+    svg.append(el("text", { x: sx(x), y: height - margin.bottom + 21, "text-anchor": "middle", class: "chart-tick" }, format(x, 2)));
+    svg.append(el("text", { x: margin.left - 12, y: sy(y) + 4, "text-anchor": "end", class: "chart-tick" }, format(y, view === "brokerage" ? 3 : 2)));
   }
-  svg.append(el("text", { x: (width + margin.left) / 2, y: height - 6, "text-anchor": "middle", class: "chart-label" }, aligned ? "Aligned spectral axis 1" : "Fiedler coordinate · v₂"));
-  svg.append(el("text", { transform: `translate(13,${(height - margin.bottom) / 2}) rotate(-90)`, "text-anchor": "middle", class: "chart-label" }, view === "brokerage" ? "Betweenness centrality" : aligned ? "Aligned spectral axis 2" : "Secondary coordinate · v₃"));
+  svg.append(el("text", { x: (width + margin.left) / 2, y: height - 8, "text-anchor": "middle", class: "chart-label" }, aligned ? "Aligned spectral axis 1" : "Fiedler coordinate · v₂"));
+  svg.append(el("text", { transform: `translate(16,${(height - margin.bottom + margin.top) / 2}) rotate(-90)`, "text-anchor": "middle", class: "chart-label" }, view === "brokerage" ? "Betweenness centrality" : aligned ? "Aligned spectral axis 2" : "Secondary coordinate · v₃"));
   const plot = el("g", { class: "plot-content", "clip-path": `url(#${clipID})` });
   svg.append(plot);
   plot.append(el("line", { x1: sx(0), x2: sx(0), y1: margin.top, y2: height - margin.bottom, class: "chart-zero" }));
@@ -895,27 +890,25 @@ function buildScatter(data, { compact = false, view = state.view, sharedBounds =
     edges.forEach((edge) => {
       const source = byID.get(String(edge.source)), target = byID.get(String(edge.target));
       if (!source || !target) return;
-      plot.append(el("line", { x1: sx(source.x), y1: sy(source.y), x2: sx(target.x), y2: sy(target.y), stroke: "#688774", "stroke-width": 0.65, opacity: state.query ? 0.04 : Math.max(0.035, 0.18 - edges.length / 40000) }));
+      plot.append(el("line", { x1: sx(source.x), y1: sy(source.y), x2: sx(target.x), y2: sy(target.y), stroke: "#688774", "stroke-width": 0.75, opacity: state.query ? 0.04 : Math.max(0.035, 0.18 - edges.length / 40000) }));
     });
-    if (!compact) $("#edge-count").textContent = `${number(edges.length)} visible ties`;
+    $("#edge-count").textContent = `${number(edges.length)} visible ties`;
   }
   points.forEach(({ node, x, y }) => {
-    const isSelected = !compact && String(state.selected) === String(node.id);
+    const isSelected = String(state.selected) === String(node.id);
     const inFrame = x >= xb[0] && x <= xb[1] && y >= yb[0] && y <= yb[1];
     const description = aligned ? `Aligned axes: ${format(node.aligned_x, 4)}, ${format(node.aligned_y, 4)} · Brokerage: ${format(node.betweenness, 4)}` :
       `Fiedler: ${format(node.x, 4)} · Brokerage: ${format(node.betweenness, 4)}`;
-    const circle = el("circle", { cx: sx(x), cy: sy(y), r: compact ? 3.5 : (mobile ? 3.8 : 4.4), fill: partyColor(node), class: `point${!compact && !matches(node) ? " dim" : ""}${isSelected ? " selected" : ""}`, tabindex: compact || !inFrame ? -1 : 0, "aria-hidden": String(!inFrame), role: "button", "aria-label": `${prettyName(node.name)}, ${node.party}, ${node.state}. ${description}` });
+    const circle = el("circle", { cx: sx(x), cy: sy(y), r: mobile ? 4.4 : 5.3, fill: partyColor(node), class: `point${!matches(node) ? " dim" : ""}${isSelected ? " selected" : ""}`, tabindex: !inFrame ? -1 : 0, "aria-hidden": String(!inFrame), role: "button", "aria-label": `${prettyName(node.name)}, ${node.party}, ${node.state}. ${description}` });
     circle.append(el("title", {}, `${prettyName(node.name)} · ${node.party} · ${node.state}\n${description}`));
-    if (!compact) {
-      const activate = () => selectMember(node);
-      circle.dataset.id = node.id;
-      circle.addEventListener("click", activate);
-      circle.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); } });
-      circle.addEventListener("focus", activate);
-    }
+    const activate = () => selectMember(node);
+    circle.dataset.id = node.id;
+    circle.addEventListener("click", activate);
+    circle.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); } });
+    circle.addEventListener("focus", activate);
     plot.append(circle);
   });
-  if (!compact && interactive) bindScatterNavigation(svg);
+  if (interactive) bindScatterNavigation(svg);
   return svg;
 }
 
@@ -1330,8 +1323,10 @@ function renderHistory() {
   const items = state.index.congresses.filter((d) => typeof d[metric] === "number" && Number.isFinite(d[metric]));
   if (!items.length) { $("#history-chart").replaceChildren(html("p", "", "No values are available for this measure.")); return; }
   const mobile = window.innerWidth < 760;
-  const width = mobile ? 400 : 1200, height = mobile ? 250 : 238;
-  const margin = { l: 48, r: 20, t: 28, b: 38 };
+  const hostWidth = $("#history-chart")?.clientWidth || 0;
+  const width = mobile ? 400 : Math.round(Math.max(1100, Math.min(2000, hostWidth || 1350)));
+  const height = mobile ? 260 : 280;
+  const margin = { l: 58, r: 26, t: 32, b: 42 };
   const start = Math.min(...items.map((d) => d.start_year)), end = Math.max(...items.map((d) => d.start_year));
   const max = isPercent ? 1.0 : Math.max(...items.map((d) => d[metric]), 0.001) * 1.12;
   const sx = (x) => margin.l + (x - start) / Math.max(end - start, 1) * (width - margin.l - margin.r);
@@ -1378,39 +1373,6 @@ function renderHistory() {
   });
   $("#history-chart").replaceChildren(svg);
 }
-async function renderComparison() {
-  const panel = $("#comparison-panel");
-  panel.hidden = !state.compare;
-  if (!state.compare || !state.data) return;
-  const current = state.data, view = state.view, aligned = state.aligned;
-  const latest = state.index.congresses.at(-1);
-  const partnerSummary = current.congress === 96 && latest && latest.congress !== 96
-    ? latest
-    : state.index.congresses.find((d) => d.congress === 96);
-  if (!partnerSummary) { panel.replaceChildren(html("p", "", "The 96th Congress snapshot is not available. Refresh Congress 96 to enable this comparison.")); return; }
-  try {
-    const partner = await loadCongress(partnerSummary);
-    if (!state.compare || state.data !== current || state.view !== view || state.aligned !== aligned) return;
-    const sharedBounds = boundsFor(view);
-    const pair = partner.congress < current.congress ? [partner, current] : [current, partner];
-    panel.replaceChildren(html("h3", "", aligned ? "Two Senates, aligned spectral geometry" : "Two Senates, raw spectral geometry"));
-    if (aligned && partner.alignment?.segment_id !== current.alignment?.segment_id)
-      panel.append(html("p", "coverage-warning", "These Congresses belong to different alignment segments; their coordinates are not linked."));
-    const grid = html("div", "comparison-grid");
-    pair.forEach((data) => {
-      const item = html("div"), caption = html("div", "comparison-caption");
-      const crossProb = exactChamberCrossProb(data, DEFAULT_WALK_STEPS);
-      caption.append(html("strong", "", `${ordinal(data.congress)} · ${period(data)}`),
-        html("span", "", `λ₂ ${format(data.fiedler_value)} · Walk reach ${percent(crossProb)}`));
-      item.append(caption, buildScatter(data, { compact: true, view, sharedBounds }));
-      grid.append(item);
-    });
-    panel.append(grid);
-  } catch (error) {
-    if (!state.compare || state.data !== current || state.view !== view || state.aligned !== aligned) return;
-    panel.replaceChildren(html("p", "", `Comparison unavailable: ${error.message}`));
-  }
-}
 function renderProvenance() {
   const data = state.data;
   $("#provenance-output").textContent = JSON.stringify({
@@ -1452,7 +1414,6 @@ async function init() {
     document.querySelectorAll("[data-view]").forEach(item => item.setAttribute("aria-pressed", String(item.dataset.view === state.view)));
     const initial = index.congresses.some((d) => d.congress === requested) ? requested : index.congresses.at(-1).congress;
     await selectCongress(initial, false);
-    $("#compare-button").disabled = !index.congresses.some((d) => d.congress === 96);
   } catch (error) {
     $("#snapshot-status").textContent = "Snapshot unavailable";
     $("#load-error").textContent = `${error.message} Start the local server and run python scripts/refresh_data.py as described in the README.`;
@@ -1479,15 +1440,13 @@ document.querySelectorAll("[data-view]").forEach((button) => button.addEventList
   history.replaceState(null, "", url);
   document.querySelectorAll("[data-view]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
   renderChart();
-  renderComparison();
 }));
 $("#senator-search").addEventListener("input", (event) => { state.query = event.target.value.trim().toLowerCase(); renderChart(); });
 $("#edge-threshold").addEventListener("input", (event) => { state.threshold = Number(event.target.value); $("#threshold-value").textContent = state.threshold.toFixed(2); renderChart(); });
 $("#history-metric").addEventListener("change", renderHistory);
-$("#compare-button").addEventListener("click", () => { state.compare = !state.compare; $("#compare-button").setAttribute("aria-pressed", String(state.compare)); renderComparison(); });
 $("#download-csv").addEventListener("click", downloadCSV);
 let resizeTimer;
-window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { renderChart(); renderHistory(); renderComparison(); }, 150); });
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { renderChart(); renderHistory(); }, 150); });
 setInterval(async () => {
   if (document.hidden || !state.index) return;
   try {

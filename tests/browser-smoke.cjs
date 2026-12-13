@@ -419,22 +419,8 @@ async function run() {
     await waitForCongress(96);
     await assertTimeline(96);
     await selectCongress(current.congress);
-    await page.locator("#compare-button").click();
-    await page.locator("#comparison-panel svg").first().waitFor();
-    assert.equal(await page.locator("#comparison-panel svg").count(), 2);
-    for (const view of ["aligned", "spectral", "aligned"]) {
-      await page.locator(`[data-view="${view}"]`).click();
-      const aligned = view === "aligned";
-      const mode = aligned ? "aligned" : "raw";
-      await page.waitForFunction(expected => [...document.querySelectorAll("#comparison-panel svg > title")]
-        .every(title => title.textContent.toLowerCase().includes(expected)), mode);
-      const comparisonBounds = await page.locator("#comparison-panel svg").evaluateAll(charts =>
-        charts.map(svg => ["xMin", "xMax", "yMin", "yMax"].map(key => Number(svg.dataset[key]))));
-      const expectedBounds = aligned ? alignedBounds : rawBounds;
-      assert.deepEqual(comparisonBounds, [expectedBounds, expectedBounds], `${mode} comparison uses the main chart's fixed axes`);
-      assert.ok((await page.locator("#comparison-panel svg > title").allTextContents()).every(title => /spectral/i.test(title)));
-    }
-    await page.locator("#compare-button").click();
+    assert.equal(await page.locator("#compare-button").count(), 0);
+    assert.equal(await page.locator("#comparison-panel").count(), 0);
     await page.locator("#history-metric").selectOption("cross_aisle_walk_prob");
     assert.match(await page.locator("#history-chart-title").innerText(), /cross the aisle/i);
     assert.ok((await page.locator("#history-chart .chart-tick").allTextContents()).some(t => t.includes("%")), "Walk probability chart formats y-axis as percent");
@@ -445,7 +431,7 @@ async function run() {
     await waitForCongress(first.congress);
     await assertTimeline(first.congress);
     await selectCongress(current.congress);
-    results.push("Timeline point and historical selection, measure switching (including walk probability), comparison");
+    results.push("Timeline point and historical selection, measure switching (including walk probability)");
 
     await page.locator('[data-view="spectral"]').click();
     await clickWhitespace(page);
