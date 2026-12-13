@@ -857,9 +857,10 @@ function matches(node) {
 function buildScatter(data, { view = state.view, sharedBounds = null, interactive = true } = {}) {
   const mobile = window.innerWidth < 760;
   const hostWidth = $("#main-chart")?.clientWidth || 0;
-  const width = mobile ? 400 : Math.round(Math.max(880, Math.min(1650, hostWidth || 1040)));
-  const height = mobile ? 320 : Math.round(Math.max(430, Math.min(580, width * 0.42)));
-  const margin = { left: mobile ? 56 : 68, right: 28, top: 26, bottom: 56 };
+  const width = mobile ? 400 : Math.round(Math.max(820, hostWidth || 1040));
+  const targetHeight = Math.round(window.innerHeight - 555);
+  const height = mobile ? 310 : Math.max(235, Math.min(385, targetHeight));
+  const margin = { left: mobile ? 56 : 66, right: 26, top: 18, bottom: 44 };
   const points = coordinates(data, view);
   const [xb, yb] = sharedBounds || visibleBounds(view);
   const sx = (v) => margin.left + (v - xb[0]) / (xb[1] - xb[0]) * (width - margin.left - margin.right);
@@ -1324,8 +1325,8 @@ function renderHistory() {
   if (!items.length) { $("#history-chart").replaceChildren(html("p", "", "No values are available for this measure.")); return; }
   const mobile = window.innerWidth < 760;
   const hostWidth = $("#history-chart")?.clientWidth || 0;
-  const width = mobile ? 400 : Math.round(Math.max(1100, Math.min(2000, hostWidth || 1350)));
-  const height = mobile ? 260 : 280;
+  const width = mobile ? 400 : Math.round(Math.max(1000, hostWidth || 1350));
+  const height = mobile ? 260 : 270;
   const margin = { l: 58, r: 26, t: 32, b: 42 };
   const start = Math.min(...items.map((d) => d.start_year)), end = Math.max(...items.map((d) => d.start_year));
   const max = isPercent ? 1.0 : Math.max(...items.map((d) => d[metric]), 0.001) * 1.12;
