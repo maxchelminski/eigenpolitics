@@ -154,16 +154,21 @@ async function run() {
     assert.equal(policy.minimum_participation_rate, .1);
     assert.equal(snapshot119.provenance.effective_minimum_votes, requiredVotes);
     assert.ok(snapshot119.nodes.every(node => node.votes_cast >= requiredVotes), "Every retained senator meets the shared voting-record threshold");
-    for (const [id, name] of [[41102, "Rubio"], [42508, "Darline"], [42304, "Vance"]]) {
-      const exclusion = snapshot119.provenance.excluded_members.find(node => node.id === id);
+    const shortRecordExclusions = snapshot119.provenance.excluded_members.filter(node => /insufficient voting record/.test(node.reason));
+    for (const [id, name] of [[41102, "Rubio"], [42304, "Vance"]]) {
+      const exclusion = shortRecordExclusions.find(node => node.id === id);
       assert.ok(exclusion, `${name} exclusion is recorded`);
-      assert.match(exclusion.reason, /insufficient voting record/);
       assert.equal(exclusion.effective_minimum_votes, requiredVotes);
       await page.locator("#senator-search").fill(name);
       assert.equal(await page.locator("#search-results button").count(), 0);
       assert.match(await page.locator("#search-results").innerText(), /is excluded from this Congress/i);
       assert.ok((await page.locator("#search-results").innerText()).includes(exclusion.reason));
       assert.equal(await page.locator(`#main-chart .point[data-id="${id}"]`).count(), 0);
+    }
+    for (const exclusion of shortRecordExclusions) {
+      assert.equal(exclusion.effective_minimum_votes, requiredVotes);
+      assert.ok(exclusion.votes_cast < requiredVotes, `${exclusion.name} excluded only because votes < threshold`);
+      assert.equal(await page.locator(`#main-chart .point[data-id="${exclusion.id}"]`).count(), 0);
     }
     await selectCongress(118);
     await page.locator("#senator-search").fill("Rubio");
@@ -191,8 +196,11 @@ async function run() {
       assert.match(await page.locator("#senator-detail").innerText(), name);
       assert.equal(await page.locator(`#main-chart .point[data-id="${id}"]`).getAttribute("class").then(value => value.includes("selected")), true);
     }
-    assert.ok(snapshot119.nodes.every(node => !/TRUMP|VANCE|RUBIO|GRAHAM, Darline/i.test(node.name)), "119th analyzed nodes exclude executive and insufficient-record entries");
-    assert.equal(await page.locator('#outlier-list .outlier-button[data-id="42508"]').count(), 0);
+    assert.ok(snapshot119.nodes.every(node => !/TRUMP|VANCE|RUBIO/i.test(node.name)), "119th analyzed nodes exclude executive and permanently brief records");
+    for (const exclusion of snapshot119.provenance.excluded_members) {
+      assert.equal(await page.locator(`#outlier-list .outlier-button[data-id="${exclusion.id}"]`).count(), 0,
+        `Excluded member ${exclusion.name} is not listed as a selectable inspector shortcut`);
+    }
     assert.match(await page.locator("#outlier-office-note").innerText(), /Rubio: insufficient voting record/);
     results.push("Outlier names are traceable to included senators and select their plotted records");
 
