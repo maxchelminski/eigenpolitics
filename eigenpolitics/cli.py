@@ -1,92 +1,106 @@
-"""Refresh validated static-site data; preserve published files on fetch failure."""
+"""Refresh validated static-site data; preserve published files on failure."""
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import math
-from pathlib import Path
 import sys
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any
 
 from . import METHODOLOGY_VERSION
 from .alignment import align_congresses
 from .analysis import analyze_congress, current_congress
 from .data import atomic_write, fetch_csv, json_bytes, utc_now
+from .types import CongressPayload, CongressSummary, DataKind, SourceMeta
 
-SUMMARY_KEYS = (
-    "congress", "start_year", "end_year", "members", "rollcalls", "last_vote_date",
-    "fiedler_value", "sweep_conductance", "cross_aisle_walk_prob",
-    "mean_betweenness", "max_betweenness", "gini_betweenness", "data_file",
-)
+KINDS: tuple[DataKind, ...] = ("votes", "members", "rollcalls")
 
 
-def build_congress(congress: int, cache: Path, refresh: bool, offline: bool) -> dict:
-    frames = {}
-    sources = {}
-    for kind in ("votes", "members", "rollcalls"):
+def build_congress(congress: int, cache: Path, refresh: bool, offline: bool) -> CongressPayload:
+    frames: dict[DataKind, Any] = {}
+    sources: dict[str, SourceMeta] = {}
+    for kind in KINDS:
         frames[kind], sources[kind] = fetch_csv(congress, kind, cache, refresh=refresh, offline=offline)
-    return analyze_congress(frames["votes"], frames["members"], frames["rollcalls"], congress,
-                            {"sources": sources, "generated_at": utc_now()})
+    return analyze_congress(
+        frames["votes"], frames["members"], frames["rollcalls"], congress,
+        {"sources": sources, "generated_at": utc_now()},
+    )
 
 
-def axis_bounds(congresses: Iterable[dict], *, aligned: bool = False) -> dict[str, list[float]]:
-    """Use the same padded display limits for every published Congress."""
-    maxima = {"x": 0.0, "y": 0.0} if aligned else {"x": 0.0, "y": 0.0, "betweenness": 0.0}
+def _summary(result: CongressPayload) -> CongressSummary:
+    return {
+        "congress": result["congress"],
+        "start_year": result["start_year"],
+        "end_year": result["end_year"],
+        "members": result["members"],
+        "rollcalls": result["rollcalls"],
+        "last_vote_date": result["last_vote_date"],
+        "fiedler_value": result["fiedler_value"],
+        "sweep_conductance": result["sweep_conductance"],
+        "cross_aisle_walk_prob": result["cross_aisle_walk_prob"],
+        "mean_betweenness": result["mean_betweenness"],
+        "max_betweenness": result["max_betweenness"],
+        "gini_betweenness": result["gini_betweenness"],
+        "data_file": result["data_file"],
+    }
+
+
+def axis_bounds(congresses: Iterable[CongressPayload], *, aligned: bool = False) -> dict[str, list[float]]:
+    maxima: dict[str, float] = {"x": 0.0, "y": 0.0} if aligned else {"x": 0.0, "y": 0.0, "betweenness": 0.0}
     for congress in congresses:
         for node in congress["nodes"]:
-            for axis in maxima:
-                value = float(node[f"aligned_{axis}" if aligned else axis])
-                if not math.isfinite(value):
+            pairs = (
+                (("x", node["aligned_x"]), ("y", node["aligned_y"]))
+                if aligned
+                else (("x", node["x"]), ("y", node["y"]), ("betweenness", node["betweenness"]))
+            )
+            for axis, raw_val in pairs:
+                val = float(raw_val)
+                if not math.isfinite(val):
                     raise ValueError(f"Nonfinite {axis} coordinate in Congress {congress['congress']}.")
-                maxima[axis] = max(maxima[axis], abs(value))
-    limits = {axis: round(math.ceil(max(value * 1.05, 0.05) / 0.05) * 0.05, 6)
-              for axis, value in maxima.items()}
-    return {axis: [0.0 if axis == "betweenness" else -limit, limit]
-            for axis, limit in limits.items()}
+                maxima[axis] = max(maxima[axis], abs(val))
+    limits = {axis: round(math.ceil(max(v * 1.05, 0.05) / 0.05) * 0.05, 6) for axis, v in maxima.items()}
+    return {axis: [0.0 if axis == "betweenness" else -lim, lim] for axis, lim in limits.items()}
 
 
-def publish(results: list[dict], output: Path) -> dict:
-    """Merge successful analyses after the entire requested build has passed.
-
-    A refreshed Congress can change every later alignment, so merge the raw
-    analyses and recompute the complete chain before publishing. All JSON
-    serializes before any published file is changed. Individual files replace
-    atomically and the index is published last.
-    """
+def publish(results: list[CongressPayload], output: Path) -> dict[str, Any]:
     index_path = output / "index.json"
-    existing = {}
+    existing: dict[int, CongressSummary] = {}
     if index_path.exists():
         previous = json.loads(index_path.read_text(encoding="utf-8"))
         if previous.get("schema_version") != 1 or previous.get("methodology_version") != METHODOLOGY_VERSION:
-            requested = {result["congress"] for result in results}
-            historical = {row["congress"] for row in previous.get("congresses", [])}
-            if historical - requested:
+            missing = {r["congress"] for r in previous.get("congresses", [])} - {r["congress"] for r in results}
+            if missing:
                 raise ValueError("Methodology/schema changed: rebuild all previously published Congresses.")
-        existing = {row["congress"]: row for row in previous.get("congresses", [])}
-    if len({result["congress"] for result in results}) != len(results):
+        existing = {int(row["congress"]): row for row in previous.get("congresses", [])}
+
+    if len({r["congress"] for r in results}) != len(results):
         raise ValueError("Cannot publish duplicate Congress numbers.")
+
+    updated: dict[int, CongressPayload] = {}
     for result in results:
-        existing[result["congress"]] = {key: result[key] for key in SUMMARY_KEYS if key in result}
-    updated = {result["congress"]: result for result in results}
+        num = result["congress"]
+        updated[num] = result
+        existing[num] = _summary(result)
 
-    def published_congresses() -> Iterable[dict]:
-        for number, summary in existing.items():
-            if number in updated:
-                yield updated[number]
-            else:
-                yield json.loads((output / summary["data_file"]).read_text(encoding="utf-8"))
-
-    aligned = align_congresses(published_congresses())
-    serialized = [(output / result["data_file"], json_bytes(result)) for result in aligned]
-    index = {
-        "schema_version": 1, "generated_at": utc_now(),
+    all_payloads: list[CongressPayload] = [
+        updated[n] if n in updated else json.loads((output / existing[n]["data_file"]).read_text(encoding="utf-8"))
+        for n in sorted(existing)
+    ]
+    aligned = align_congresses(all_payloads)
+    serialized = [(output / r["data_file"], json_bytes(r)) for r in aligned]
+    index: dict[str, Any] = {
+        "schema_version": 1,
+        "generated_at": utc_now(),
         "source": {"name": "Voteview Congressional Roll-Call Votes Database", "url": "https://voteview.com/data"},
         "methodology_version": METHODOLOGY_VERSION,
         "axis_bounds": axis_bounds(aligned),
         "aligned_axis_bounds": axis_bounds(aligned, aligned=True),
-        "congresses": [existing[number] for number in sorted(existing)],
+        "congresses": [existing[n] for n in sorted(existing)],
     }
     encoded_index = json_bytes(index)
     for path, content in serialized:
@@ -95,51 +109,52 @@ def publish(results: list[dict], output: Path) -> dict:
     return index
 
 
-def parser() -> argparse.ArgumentParser:
-    command = argparse.ArgumentParser(description=__doc__)
-    command.add_argument("--congress", nargs="+", default=["all"], help="Congress numbers, 'current', or 'all' (default).")
-    command.add_argument("--refresh", action="store_true", help="Re-download selected source data instead of using cache.")
-    command.add_argument("--offline", action="store_true", help="Use only checksummed local source caches.")
-    command.add_argument("--cache-dir", type=Path, default=Path(".cache/voteview"))
-    command.add_argument("--output", type=Path, default=Path("site/data"))
-    command.add_argument("--workers", type=int, default=4, help="Concurrent Congress builds (1-8, default 4).")
-    return command
+def _parse_congresses(values: list[str], latest: int) -> list[int]:
+    chosen: set[int] = set()
+    for val in values:
+        if val == "all":
+            chosen.update(range(1, latest + 1))
+        else:
+            chosen.add(latest if val == "current" else int(val))
+    if not chosen or min(chosen) < 1 or max(chosen) > latest:
+        raise ValueError
+    return sorted(chosen)
 
 
 def main(argv: list[str] | None = None) -> int:
-    command = parser()
-    args = command.parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--congress", nargs="+", default=["all"])
+    parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--cache-dir", type=Path, default=Path(".cache/voteview"))
+    parser.add_argument("--output", type=Path, default=Path("site/data"))
+    parser.add_argument("--workers", type=int, default=4)
+    args = parser.parse_args(argv)
     if args.refresh and args.offline:
-        command.error("--refresh and --offline cannot be combined.")
+        parser.error("--refresh and --offline cannot be combined.")
     if not 1 <= args.workers <= 8:
-        command.error("--workers must be between 1 and 8.")
+        parser.error("--workers must be between 1 and 8.")
+
     latest = current_congress()
     try:
-        congresses = set()
-        for value in args.congress:
-            if value == "all":
-                congresses.update(range(1, latest + 1))
-            else:
-                congresses.add(latest if value == "current" else int(value))
-        if not congresses or min(congresses) < 1 or max(congresses) > latest:
-            raise ValueError
+        congresses = _parse_congresses(args.congress, latest)
     except ValueError:
-        command.error(f"--congress accepts integers 1-{latest}, 'current', or 'all'.")
-    results = []
-    failures = []
-    with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        jobs = {executor.submit(build_congress, congress, args.cache_dir, args.refresh, args.offline): congress
-                for congress in sorted(congresses)}
+        parser.error(f"--congress accepts integers 1-{latest}, 'current', or 'all'.")
+
+    results: list[CongressPayload] = []
+    failures: list[int] = []
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        jobs = {pool.submit(build_congress, c, args.cache_dir, args.refresh, args.offline): c for c in congresses}
         for future in as_completed(jobs):
-            congress = jobs[future]
+            c = jobs[future]
             try:
-                result = future.result()
-                results.append(result)
-                print(f"Congress {congress}: {result['members']} senators, {result['rollcalls']} votes, "
-                      f"latest {result['last_vote_date']}", flush=True)
+                res = future.result()
+                results.append(res)
+                print(f"Congress {c}: {res['members']} senators, {res['rollcalls']} votes, latest {res['last_vote_date']}", flush=True)
             except Exception as exc:
-                failures.append(congress)
-                print(f"Congress {congress} failed: {exc}", file=sys.stderr, flush=True)
+                failures.append(c)
+                print(f"Congress {c} failed: {exc}", file=sys.stderr, flush=True)
+
     if failures:
         print(f"Build failed for {sorted(failures)}. Published site data was not changed.", file=sys.stderr)
         return 1

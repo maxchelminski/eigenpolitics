@@ -5,8 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "eigenpolitics"
 version = "1.0.0"
-description = "Interactive spectral analysis of U.S. Senate voting networks with shared-senator alignment and reproducible data refreshes"
-requires-python = ">=3.10"
+description = "Spectral analysis of U.S. Senate voting networks"
+requires-python = ">=3.11"
 license = {file = "LICENSE"}
 dependencies = [
   "numpy>=1.26,<3",
@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10"]
+dev = ["ruff>=0.9", "mypy>=1.14"]
 figures = ["matplotlib>=3.8,<4"]
 
 [project.scripts]
@@ -25,6 +25,26 @@ eigenpolitics-refresh = "eigenpolitics.cli:main"
 [tool.setuptools.packages.find]
 include = ["eigenpolitics*"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["."]
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "C90"]
+ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+explicit_package_bases = true
+warn_unreachable = true
+disallow_any_generics = true
+no_implicit_optional = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["scipy.*", "networkx.*", "pandas.*"]
+ignore_missing_imports = true

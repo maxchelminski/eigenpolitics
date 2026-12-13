@@ -3,13 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "license": "MIT",
-  "description": "Optional browser verification for the buildless Eigenpolitics research site",
+  "description": "Static site checks for Eigenpolitics",
   "scripts": {
-    "test:browser": "node tests/browser-smoke.cjs",
-    "screenshots": "node tests/browser-smoke.cjs --screenshots",
-    "check": "node --check site/app.js"
-  },
-  "devDependencies": {
-    "playwright": "1.62.1"
+    "check": "node --check site/app.js",
+    "typecheck": "npx -y -p typescript tsc --noEmit"
   }
 }

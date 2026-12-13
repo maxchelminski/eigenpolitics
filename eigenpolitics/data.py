@@ -1,4 +1,4 @@
-"""Bounded Voteview downloads with validated, checksummed on-disk caching."""
+"""Bounded Voteview CSV downloads with checksummed on-disk caching."""
 
 from __future__ import annotations
 
@@ -6,17 +6,20 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 from urllib.request import Request, urlopen
 
 import pandas as pd
 
+from .types import DataKind, SourceMeta
+
 BASE_URL = "https://voteview.com/static/data/out"
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
-REQUIRED_COLUMNS = {
+REQUIRED_COLUMNS: dict[DataKind, set[str]] = {
     "votes": {"congress", "chamber", "icpsr", "rollnumber", "cast_code"},
     "members": {"congress", "chamber", "icpsr", "state_icpsr", "state_abbrev", "party_code", "bioname"},
     "rollcalls": {"congress", "chamber", "rollnumber", "date"},
@@ -24,30 +27,29 @@ REQUIRED_COLUMNS = {
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def atomic_write(path: Path, content: bytes) -> None:
-    """Replace a file only after its complete contents have reached disk."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
+    tmp: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False) as f:
+            tmp = Path(f.name)
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
-def json_bytes(value: dict) -> bytes:
+def json_bytes(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def validate_csv(content: bytes, kind: str, congress: int) -> pd.DataFrame:
+def validate_csv(content: bytes, kind: DataKind, congress: int) -> pd.DataFrame:
     frame = pd.read_csv(io.BytesIO(content), low_memory=False)
     missing = REQUIRED_COLUMNS[kind] - set(frame.columns)
     if missing:
@@ -59,41 +61,53 @@ def validate_csv(content: bytes, kind: str, congress: int) -> pd.DataFrame:
     return frame
 
 
-def fetch_csv(congress: int, kind: str, cache_dir: Path, *, refresh: bool = False,
-              offline: bool = False, timeout: float = 30.0, retries: int = 3) -> tuple[pd.DataFrame, dict]:
-    if kind not in REQUIRED_COLUMNS:
-        raise ValueError(f"Unsupported data kind: {kind}")
+def fetch_csv(
+    congress: int,
+    kind: DataKind,
+    cache_dir: Path,
+    *,
+    refresh: bool = False,
+    offline: bool = False,
+    timeout: float = 30.0,
+    retries: int = 3,
+) -> tuple[pd.DataFrame, SourceMeta]:
     if offline and refresh:
         raise ValueError("--offline and --refresh cannot be combined.")
     filename = f"S{congress:03d}_{kind}.csv"
     url = f"{BASE_URL}/{kind}/{filename}"
-    cached = cache_dir / filename
-    sidecar = cache_dir / f"{filename}.json"
+    cached, sidecar = cache_dir / filename, cache_dir / f"{filename}.json"
+
     if cached.exists() and sidecar.exists() and not refresh:
         content = cached.read_bytes()
-        metadata = json.loads(sidecar.read_text(encoding="utf-8"))
-        if hashlib.sha256(content).hexdigest() != metadata.get("sha256"):
+        meta: SourceMeta = json.loads(sidecar.read_text(encoding="utf-8"))
+        if hashlib.sha256(content).hexdigest() != meta.get("sha256"):
             raise ValueError(f"Cache checksum mismatch for {filename}; rerun with --refresh.")
-        return validate_csv(content, kind, congress), {**metadata, "cache_used": True}
+        return validate_csv(content, kind, congress), {**meta, "cache_used": True}
     if offline:
-        raise FileNotFoundError(f"Missing verified cache for {filename}. Run once without --offline.")
-    error = None
+        raise FileNotFoundError(f"Missing verified cache for {filename}.")
+
+    last_error: Exception | None = None
     for attempt in range(retries):
         try:
-            request = Request(url, headers={"User-Agent": "Eigenpolitics/1.0 (academic Senate network analysis)"})
-            with urlopen(request, timeout=timeout) as response:
-                content = response.read(MAX_DOWNLOAD_BYTES + 1)
+            req = Request(url, headers={"User-Agent": "Eigenpolitics/1.0"})
+            with urlopen(req, timeout=timeout) as resp:
+                content = resp.read(MAX_DOWNLOAD_BYTES + 1)
                 if len(content) > MAX_DOWNLOAD_BYTES:
                     raise ValueError(f"Download exceeds {MAX_DOWNLOAD_BYTES} bytes: {filename}")
-                modified = response.headers.get("Last-Modified")
+                modified: str | None = resp.headers.get("Last-Modified")
             frame = validate_csv(content, kind, congress)
-            metadata = {"url": url, "fetched_at": utc_now(), "sha256": hashlib.sha256(content).hexdigest(),
-                        "bytes": len(content), "source_last_modified": modified}
+            meta = {
+                "url": url,
+                "fetched_at": utc_now(),
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "bytes": len(content),
+                "source_last_modified": modified,
+            }
             atomic_write(cached, content)
-            atomic_write(sidecar, json_bytes(metadata))
-            return frame, {**metadata, "cache_used": False}
+            atomic_write(sidecar, json_bytes(meta))
+            return frame, {**meta, "cache_used": False}
         except (OSError, ValueError, pd.errors.ParserError) as exc:
-            error = exc
+            last_error = exc
             if attempt + 1 < retries:
-                time.sleep(2 ** attempt)
-    raise RuntimeError(f"Failed to fetch {url} after {retries} attempts: {error}") from error
+                time.sleep(2**attempt)
+    raise RuntimeError(f"Failed to fetch {url} after {retries} attempts: {last_error}") from last_error
