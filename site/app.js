@@ -606,10 +606,10 @@ const matchesQuery = (node) => !state.query || `${node.name} ${prettyName(node.n
 /** @param {CongressData} data */
 function buildScatter(data, interactive = true) {
   const mobile = window.innerWidth < 760;
-  const hostW = $("#main-chart").clientWidth;
-  const width = mobile ? 400 : Math.round(Math.max(760, hostW || 960));
-  const height = mobile ? 300 : Math.max(195, Math.min(340, Math.round(window.innerHeight - 445)));
-  const m = { l: mobile ? 54 : 62, r: 22, t: 14, b: 42 };
+  const host = $("#main-chart");
+  const width = mobile ? 400 : Math.round(Math.max(640, host.clientWidth || 960));
+  const height = mobile ? 320 : Math.round(Math.max(300, host.clientHeight || 480));
+  const m = { l: mobile ? 54 : 66, r: 24, t: 16, b: 44 };
   const [xb, yb] = visibleBounds(state.view);
   const sx = (/** @type {number} */ v) => m.l + ((v - xb[0]) / (xb[1] - xb[0])) * (width - m.l - m.r);
   const sy = (/** @type {number} */ v) => height - m.b - ((v - yb[0]) / (yb[1] - yb[0])) * (height - m.t - m.b);
@@ -667,7 +667,7 @@ function buildScatter(data, interactive = true) {
     const selected = state.selection.kind === "selected" && state.selection.id === node.id;
     const inFrame = x >= xb[0] && x <= xb[1] && y >= yb[0] && y <= yb[1];
     const circle = svgEl("circle", {
-      cx: sx(x), cy: sy(y), r: mobile ? 4.3 : 5.1, fill: colorOf(node),
+      cx: sx(x), cy: sy(y), r: mobile ? 4.5 : 5.7, fill: colorOf(node),
       class: `point${!matchesQuery(node) ? " dim" : ""}${selected ? " selected" : ""}`,
       tabindex: inFrame ? 0 : -1, "aria-hidden": String(!inFrame), role: "button",
       "aria-label": `${prettyName(node.name)}, ${node.party}, ${node.state}`,
@@ -1073,12 +1073,12 @@ function renderChart() {
   const interpParent = $("#interpretation-text").parentElement;
   if (interpParent) interpParent.hidden = !cfg.note;
   $("#network-controls").hidden = state.view !== "network";
+  renderSearch();
   $("#main-chart").replaceChildren(buildScatter(state.data));
   renderZoomControls();
   renderAlignmentInfo();
   renderLegend();
   renderDetail();
-  renderSearch();
   highlightPoints();
   renderWalkOverlay();
 }
@@ -1222,7 +1222,6 @@ function renderAll() {
   const split = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${v} ${k}`).join(" · ");
   $("#congress-current").textContent = `${ord(d.congress)} Senate · ${span(d)}`;
   $("#congress-meta").textContent = `${split} · ${num(d.rollcalls)} roll calls · through ${dateLabel(d.last_vote_date)}`;
-  $("#data-notes").textContent = `${ord(d.congress)} Congress (${span(d)}): ${num(d.members)} analyzed senators across ${num(d.rollcalls)} roll calls through ${dateLabel(d.last_vote_date)}.`;
   $("#plot-range").textContent = `${num(d.rollcalls)} ROLL CALLS · ${span(d)}`;
 }
 
