@@ -7,7 +7,7 @@
 A research companion to **Eigen-Politics: A Spectral Analysis of the US Senate**  
 **Maximilian Chelminski · Master's thesis · 2026**
 
-[Explore online](https://maxchelminski.github.io/eigenpolitics/) · [Read the thesis](<2026 Master's Thesis.pdf>) · [Explore the method](docs/METHODOLOGY.md) · [Run locally](#run-locally)
+[Explore online](https://maxchelminski.github.io/eigenpolitics/) · [Summary slides (Dec 2026)](site/research/summary-slides.pdf) · [Read the thesis](<2026 Master's Thesis.pdf>) · [Explore the method](docs/METHODOLOGY.md) · [Run locally](#run-locally)
 
 </div>
 
@@ -29,6 +29,7 @@ The [online explorer](https://maxchelminski.github.io/eigenpolitics/) is configu
 | Geometry | Which senators occupy similar positions in the original spectral map? |
 | Aligned spectral map | How do senators' positions in the voting network change relative to continuing colleagues? |
 | Network and brokerage views | Which strong voting ties and shortest-path bridge positions appear in the graph? |
+| Bill random walk | How likely is a weighted random walk ($P = D^{-1}W$) to cross party lines from any senator? |
 | Congress detail | What do the eigenvalues and network statistics reveal about a selected Senate? |
 | Member inspection | Where does a particular senator sit in that Congress's structure? |
 | Source and method notes | What was downloaded, when was it retrieved, and how were the results computed? |
@@ -88,22 +89,6 @@ Windows convenience launcher:
 ```
 
 If port 4173 is occupied, use `python scripts/serve.py --port 4174`. The server binds to your machine's loopback address and serves the `site/` directory.
-
-### Keep the local data updating
-
-After installing `requirements.txt`, start the optional refresh loop:
-
-```bash
-python scripts/serve.py --refresh-hours 6
-```
-
-Or on Windows:
-
-```powershell
-.\scripts\start.ps1 -Live -OpenBrowser
-```
-
-This refreshes the current Congress immediately in the background, then waits six hours between attempts while serving the site. It runs only while this process is running and the computer is awake. No system scheduled task is installed. A failed refresh is logged, and the server continues serving its available snapshot. Voteview's publication schedule can still lag the latest Senate activity.
 
 ## Refresh with current data
 
@@ -170,7 +155,9 @@ eigenpolitics/
 │   ├── index.html
 │   ├── styles.css
 │   ├── app.js
-│   ├── research/thesis.pdf        Unmodified copy for the site's thesis link
+│   ├── research/
+│   │   ├── summary-slides.pdf    Updated condensed research deck (Dec 2026)
+│   │   └── thesis.pdf            Unmodified copy for the site's thesis link
 │   └── data/                     Versionable derived snapshots
 ├── scripts/
 │   ├── refresh_data.py           Download and analyze Voteview inputs
@@ -195,17 +182,19 @@ The project address is **https://maxchelminski.github.io/eigenpolitics/**. GitHu
 
 The publishing workflow runs every six hours and on manual dispatch when `ENABLE_PAGES=true`. It refreshes the current and preceding Congresses, recalculates the full alignment chain, and preserves changed source snapshots in Git. Pushes to `main` deploy the checked-in snapshot without requiring an upstream download. Failed refreshes leave the previous deployed site available.
 
-See [the deployment guide](docs/DEPLOYMENT.md) for setup, refresh logs, scheduler limitations, and pausing updates. Pull the latest `main` before editing locally because successful data refreshes can add automated commits. Forks must configure their own Pages site and explicitly enable the repository variable. Start the optional local refresh loop separately with `--refresh-hours`.
+See [the deployment guide](docs/DEPLOYMENT.md) for setup, refresh logs, scheduler limitations, and pausing updates. Pull the latest `main` before editing locally because successful data refreshes can add automated commits. Forks must configure their own Pages site and explicitly enable the repository variable.
 
 ## Validation and contributions
 
 ```bash
+ruff check eigenpolitics scripts/refresh_data.py scripts/refresh_pages.py scripts/serve.py tests
+mypy eigenpolitics scripts/refresh_data.py scripts/refresh_pages.py scripts/serve.py
 python -m unittest discover -s tests -v
-python -m compileall -q scripts eigenpolitics
 node --check site/app.js
+npx -y -p typescript tsc --noEmit
 ```
 
-Node.js is optional for syntax checks and the Playwright browser checks; it is not required to run the site. See [Contributing](CONTRIBUTING.md) for research conventions and [Development](docs/DEVELOPMENT.md) for browser verification, screenshot regeneration, and troubleshooting.
+Node.js is optional for syntax and TypeScript checks; it is not required to run the site. See [Contributing](CONTRIBUTING.md) for research conventions and [Development](docs/DEVELOPMENT.md) for development setup and troubleshooting.
 
 ## Citation and attribution
 
